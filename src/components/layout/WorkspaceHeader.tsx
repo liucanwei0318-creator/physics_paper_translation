@@ -1,8 +1,14 @@
 import React from 'react';
-import { ActiveWorkspaceTab, AnnotationDetailLevel, SelectableGeminiModel } from '../../types/physics';
+import {
+  ActiveWorkspaceTab,
+  AnnotationDetailLevel,
+  AuthUserProfile,
+  CloudSyncState,
+  SelectableGeminiModel,
+} from '../../types/physics';
 import { GEMINI_MODEL_PROFILES } from '../../utils/quotaTracker';
 import { MixedAcademicText } from '../LatexRenderer';
-import { Activity, History, KeyRound, X } from 'lucide-react';
+import { Activity, History, KeyRound, RefreshCw, User, X } from 'lucide-react';
 
 interface WorkspaceHeaderProps {
   activeTab: ActiveWorkspaceTab;
@@ -12,6 +18,9 @@ interface WorkspaceHeaderProps {
   dailyRpdLimit: number;
   annotationDetailLevel: AnnotationDetailLevel;
   savedPapersCount: number;
+  authUser: AuthUserProfile | null;
+  cloudSyncState: CloudSyncState;
+  onOpenAccountModal: () => void;
   onOpenQuotaModal: () => void;
   onOpenHistoryModal: () => void;
   onOpenExportModal: () => void;
@@ -41,6 +50,9 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
   dailyRpdLimit,
   annotationDetailLevel,
   savedPapersCount,
+  authUser,
+  cloudSyncState,
+  onOpenAccountModal,
   onOpenQuotaModal,
   onOpenHistoryModal,
   onOpenExportModal,
@@ -89,14 +101,48 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
             ))}
           </nav>
 
-          {/* Zone 3: Unified AI Model/Quota/Settings Center, History Archive & Primary Export Action */}
-          <div className="shrink-0 flex items-center gap-1.5 sm:gap-2">
+          {/* Zone 3: Account Sync, AI Model/Quota/Settings Center, History Archive & Primary Export Action */}
+          <div className="shrink-0 flex items-center gap-1 sm:gap-2">
+            <button
+              type="button"
+              data-testid="open-account-auth-modal"
+              onClick={onOpenAccountModal}
+              aria-label={
+                authUser
+                  ? `已登录账号 ${authUser.displayName}（点击管理跨设备云端同步）`
+                  : '登录或注册账号以跨设备云端同步翻译文档'
+              }
+              className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {authUser ? (
+                <>
+                  {cloudSyncState === 'syncing' ? (
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin text-blue-600 shrink-0" />
+                  ) : (
+                    <span
+                      className={`w-2 h-2 rounded-full shrink-0 ${
+                        cloudSyncState === 'error' ? 'bg-rose-500' : 'bg-emerald-500'
+                      }`}
+                    />
+                  )}
+                  <span className="max-w-[60px] sm:max-w-[92px] truncate">
+                    {authUser.displayName}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <User className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                  <span className="xl:hidden">登录</span>
+                  <span className="hidden xl:inline">登录/云同步</span>
+                </>
+              )}
+            </button>
             <button
               type="button"
               data-testid="open-quota-model-modal"
               onClick={onOpenQuotaModal}
               aria-label={`打开 AI 模型、配额与批注设置中心（当前模型 ${activeModelShortName}，今日 RPD ${todayRequests}/${dailyRpdLimit}，批注详略 Lv.${annotationDetailLevel}）`}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Activity className="w-3.5 h-3.5 text-blue-600" />
               <span>{activeModelShortName}</span>
@@ -108,7 +154,7 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
               type="button"
               onClick={onOpenHistoryModal}
               aria-label={`打开历史精读论文库（已归档 ${savedPapersCount} 篇）`}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <History className="w-3.5 h-3.5 text-blue-600" />
               <span className="hidden sm:inline">历史论文</span>
@@ -119,9 +165,9 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
             <button
               type="button"
               onClick={onOpenExportModal}
-              className="px-2.5 sm:px-3.5 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="px-2 sm:px-3.5 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <span className="sm:hidden">导出文稿</span>
+              <span className="sm:hidden">导出</span>
               <span className="hidden sm:inline">导出中文学术文稿</span>
             </button>
           </div>

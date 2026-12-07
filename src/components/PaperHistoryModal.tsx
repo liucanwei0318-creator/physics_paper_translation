@@ -1,6 +1,8 @@
 import React, { useState, useMemo } from 'react';
 import type {
   ArchivedPaperEntry,
+  AuthUserProfile,
+  CloudSyncState,
   InProgressTranslationSnapshot,
   PersistedWorkspaceState,
 } from '../types/physics';
@@ -15,6 +17,8 @@ import {
   AlertTriangle,
   PlayCircle,
   FileText,
+  Cloud,
+  RefreshCw,
 } from 'lucide-react';
 import { computeDocumentSectionCounts } from '../utils/workspacePersistence';
 import { WorkspaceCloudSyncPanel } from './history/WorkspaceCloudSyncPanel';
@@ -32,6 +36,11 @@ interface PaperHistoryModalProps {
   onResumeInProgressTranslation?: () => void;
   workspaceSnapshot?: PersistedWorkspaceState;
   onApplyWorkspaceSnapshot?: (nextState: PersistedWorkspaceState, sourceLabel: string) => void;
+  authUser?: AuthUserProfile | null;
+  cloudSyncState?: CloudSyncState;
+  lastCloudSyncAt?: string | null;
+  onOpenAccountModal?: () => void;
+  onSyncAccountNow?: () => void;
 }
 
 export const PaperHistoryModal: React.FC<PaperHistoryModalProps> = ({
@@ -46,6 +55,11 @@ export const PaperHistoryModal: React.FC<PaperHistoryModalProps> = ({
   onResumeInProgressTranslation,
   workspaceSnapshot,
   onApplyWorkspaceSnapshot,
+  authUser = null,
+  cloudSyncState = 'idle',
+  lastCloudSyncAt = null,
+  onOpenAccountModal,
+  onSyncAccountNow,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -136,6 +150,68 @@ export const PaperHistoryModal: React.FC<PaperHistoryModalProps> = ({
               )}
             </div>
           )}
+
+        {/* Logged-in Account Auto-Sync Banner */}
+        {onOpenAccountModal && (
+          <div
+            data-testid="history-account-sync-banner"
+            className={`mx-4 sm:mx-6 mt-4 px-3.5 py-2.5 rounded-md border flex flex-wrap items-center justify-between gap-2 text-xs ${
+              authUser
+                ? 'bg-emerald-50/70 border-emerald-200 text-emerald-950'
+                : 'bg-blue-50/70 border-blue-200 text-blue-950'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <Cloud
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  authUser ? 'text-emerald-600' : 'text-blue-600'
+                }`}
+              />
+              {authUser ? (
+                <span className="leading-relaxed">
+                  已登录云端账号 <strong>{authUser.displayName}</strong>（
+                  {authUser.accountId}）：不同设备翻译的论文将自动同步留存云端
+                  {lastCloudSyncAt
+                    ? ` · 最近同步 ${new Date(lastCloudSyncAt).toLocaleTimeString('zh-CN')}`
+                    : ''}
+                </span>
+              ) : (
+                <span className="leading-relaxed">
+                  登录账号后，您在电脑、平板等不同设备翻译的论文都会自动留在云端，打开即见。
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {authUser && onSyncAccountNow && (
+                <button
+                  type="button"
+                  disabled={cloudSyncState === 'syncing'}
+                  onClick={onSyncAccountNow}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 bg-white hover:bg-emerald-100/70 border border-emerald-300 text-emerald-900 rounded font-medium cursor-pointer whitespace-nowrap"
+                >
+                  <RefreshCw
+                    className={`w-3 h-3 ${cloudSyncState === 'syncing' ? 'animate-spin' : ''}`}
+                  />
+                  <span>{cloudSyncState === 'syncing' ? '同步中...' : '立即同步'}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenAccountModal();
+                }}
+                className={`px-2.5 py-1 rounded font-medium cursor-pointer whitespace-nowrap ${
+                  authUser
+                    ? 'bg-white hover:bg-slate-100 border border-slate-300 text-slate-700'
+                    : 'bg-blue-600 hover:bg-blue-700 text-white'
+                }`}
+              >
+                {authUser ? '账号设置' : '立即登录 / 注册'}
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Cloud Workspace Sync & JSON Snapshot Backup Panel */}
         {workspaceSnapshot && onApplyWorkspaceSnapshot && (

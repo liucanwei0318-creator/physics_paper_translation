@@ -62,21 +62,29 @@ export function saveSyncPassphrase(passphrase: string): void {
  */
 export function mergeWorkspaceStates(
   local: PersistedWorkspaceState,
-  remoteRaw: unknown
+  remoteRaw: unknown,
+  options?: { deletedPaperIds?: string[] }
 ): PersistedWorkspaceState {
   const remote = normalizePersistedWorkspaceState(remoteRaw);
   if (!remote) {
     throw new Error('云端/备份工作区数据格式无效，无法完成合并。');
   }
 
+  const deletedSet = new Set(
+    (options?.deletedPaperIds || [])
+      .map((id) => (typeof id === 'string' ? id.trim() : ''))
+      .filter(Boolean)
+  );
+
   const deduped = deduplicateReadingMaterials(
     [...remote.materials, ...local.materials],
     [...remote.knowledgeNodes, ...local.knowledgeNodes]
   );
 
-  // Merge archived papers by paperId, picking the entry with the newer savedAt timestamp
+  // Merge archived papers by paperId, picking the entry with the newer savedAt timestamp and honoring deletions
   const archiveById = new Map<string, ArchivedPaperEntry>();
   for (const entry of [...(local.savedPapersArchive || []), ...(remote.savedPapersArchive || [])]) {
+    if (!entry?.paperId || deletedSet.has(entry.paperId)) continue;
     const existing = archiveById.get(entry.paperId);
     if (!existing || (entry.savedAt || '') > (existing.savedAt || '')) {
       archiveById.set(entry.paperId, entry);
@@ -131,6 +139,14 @@ export function mergeWorkspaceStates(
   const isLocalBlank =
     local.materials.length === 0 && !local.currentDocument && !local.currentPreAnalysis;
 
+  const chosenCurrentDocumentRaw = isLocalBlank
+    ? remote.currentDocument
+    : local.currentDocument ?? remote.currentDocument;
+  const chosenCurrentDocument =
+    chosenCurrentDocumentRaw && !deletedSet.has(chosenCurrentDocumentRaw.paperId)
+      ? chosenCurrentDocumentRaw
+      : mergedArchive[0]?.document ?? null;
+
   return {
     materials: deduped.materials,
     knowledgeNodes: deduped.knowledgeNodes,
@@ -138,9 +154,7 @@ export function mergeWorkspaceStates(
     currentPreAnalysis: isLocalBlank
       ? remote.currentPreAnalysis
       : local.currentPreAnalysis ?? remote.currentPreAnalysis,
-    currentDocument: isLocalBlank
-      ? remote.currentDocument
-      : local.currentDocument ?? remote.currentDocument,
+    currentDocument: chosenCurrentDocument,
     paperTitleEn: local.paperTitleEn || remote.paperTitleEn,
     paperAuthors: local.paperAuthors || remote.paperAuthors,
     paperArxivId: local.paperArxivId || remote.paperArxivId,

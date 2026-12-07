@@ -17,10 +17,11 @@
 4. **SSE 实时流式分节翻译与内嵌原论文插图（模块 3）**
    - 基于 **SSE 流式通道**（`/api/translate-chunk-stream`）实时预览正在生成的中文译文与公式，按论文自然章节智能切分长文，逐节生成中文学术译文、数学公式推导思维导图与五类深度批注，右侧 AI 伴读导师独立吸顶滚动。
    - **原论文插图内嵌还原**：自动提取 `ar5iv`（`<img>` / 内联 `<svg>`，经 SSRF 安全代理 `/api/arxiv-asset` 转发）及 PDF 内嵌图像，将原版物理插图与双语图注内嵌至对应译文段落，并支持点击直接结合插图提问。
-5. **去重术语词云、跨设备云端同步与多格式学术导出（模块 4）**
+5. **账号登录云同步、去重术语词云与多格式学术导出（模块 4 & 顶部导航）**
+   - **账号登录与跨设备自动同步**：支持邮箱或用户名注册/登录个人账号（`scrypt` 加密存储 + 会话令牌），登录后自动将不同设备翻译的论文、知识背景、K1–K4 批注与伴读对话双向汇总保留在云端（支持手动触发与标签页切回自动刷新），换设备登录同一账号即可直接查看全部译文。
    - 自动汇总并按中英文规范及单复数去重全文专业术语表与交互式词云，支持联动检索 arXiv / OpenAlex 延伸文献。
    - **防幻觉文献核验**：基于 CrossRef、OpenAlex 与 arXiv 精确校验 DOI / 预印本编号，杜绝未命中时编造虚假文献。
-   - **跨设备云端同步与 `.json` 快照**：在「历史论文库」支持基于安全随机口令的云端上传/合并拉取（`/api/workspace-sync`）与全量 `.json` 备份导入导出，同时兼容多实例 **Upstash Redis REST / Vercel KV** 分布式状态存储与本地原子落盘。
+   - **跨设备云端同步与 `.json` 快照**：除账号自动同步外，「历史论文库」仍保留基于安全随机口令的跨设备同步（`/api/workspace-sync`）与全量 `.json` 备份导入导出，统一由 **Upstash Redis REST / Vercel KV** 分布式存储或本地原子磁盘落盘承载。
    - 支持一键导出 **Markdown (`.md`, 含内嵌插图)**、**LaTeX 源码 (`.tex`, 适配 `XeLaTeX + ctexart + graphicx`)** 与 **BibTeX 引文库 (`.bib`)**。
 
 ---
@@ -65,13 +66,15 @@ physics_paper_translation/
 ├── server.ts                         # Express 应用入口、静态资源托管与优雅退出
 ├── server/
 │   ├── academicApis.ts               # arXiv / ar5iv / CrossRef / OpenAlex / OpenLibrary 确定性检索
+│   ├── authUtils.ts                  # 账号归一化、scrypt 密码哈希、Bearer/HttpOnly Cookie 会话校验
 │   ├── geminiClient.ts               # Gemini 普通/流式调度、智能级联容错与共享台账统计
 │   ├── prompts.ts                    # K1–K4 诊断、流式分节翻译与双栏 PDF 公式重建提示词
-│   ├── stateStore.ts                 # 可插拔共享状态层 (Upstash Redis REST 分布式 / 原子磁盘落盘)
-│   └── routes/                       # 分模块 API 路由 (system, knowledge, paper, translation, pdf, companion, workspace)
+│   ├── stateStore.ts                 # 可插拔共享状态层 (Upstash Redis REST / 磁盘原子存储：用户/会话/工作区)
+│   └── routes/                       # 分模块 API 路由 (auth, system, knowledge, paper, translation, pdf, companion, workspace)
 ├── src/
 │   ├── App.tsx                       # 主工作台状态编排与四阶段导航
 │   ├── components/
+│   │   ├── AccountAuthModal.tsx      # 账号登录/注册与跨设备云端文档同步管理弹窗
 │   │   ├── history/                  # 历史归档子视图：WorkspaceCloudSyncPanel
 │   │   ├── knowledge/                # 阶段一子视图：KnowledgeReportCard, AddedMaterialCard, KnowledgeNodeMatrix, InlineWebSearchPanel, LiveScopePreviewBox
 │   │   ├── layout/                   # 布局框架子视图：WorkspaceHeader, EmptyStageGateCard
@@ -82,8 +85,8 @@ physics_paper_translation/
 │   ├── data/
 │   │   ├── geminiModelProfiles.ts    # Gemini 五档模型档案与官方 Free/Tier 1 配额表
 │   │   └── textbookCatalog.ts        # 经典物理教材标准目录库 (Landau, Peskin, Sakurai 等)
-│   ├── hooks/                        # useChunkedTranslation (含 SSE 实时消费), useModalEscape
+│   ├── hooks/                        # useCloudAccountSync, useChunkedTranslation, useModalEscape
 │   ├── types/                        # 前后端共享领域类型定义 (physics.ts)
-│   └── utils/                        # 分节切分/规范化 (paperChunker, paperNormalizer), arXiv/插图标记 (arxivParser, figureMarkers), 双栏 PDF 重排与云端同步
+│   └── utils/                        # 账号鉴权客户端 (authClient)、分节切分/规范化、arXiv/插图标记、双栏 PDF 重排与云端合并
 └── tests/                            # Node 原生单元测试套件 (node --test tests/*.test.ts)
 ```

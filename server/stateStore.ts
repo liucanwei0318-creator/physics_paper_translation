@@ -8,12 +8,30 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const DEFAULT_DATA_DIR = path.resolve(__dirname, '..', '.data');
-const WORKSPACE_TTL_SECONDS = 90 * 86_400;
+const WORKSPACE_TTL_SECONDS = 365 * 86_400;
+const DEFAULT_SESSION_TTL_SECONDS = 30 * 86_400;
 const SHA256_HEX_REGEX = /^[a-f0-9]{64}$/;
 
 export interface WorkspaceSnapshotRecord {
   updatedAt: string;
   payload: unknown;
+}
+
+export interface UserAccountRecord {
+  userId: string;
+  accountId: string;
+  displayName: string;
+  passwordSalt: string;
+  passwordHash: string;
+  createdAt: string;
+}
+
+export interface AuthSessionRecord {
+  userId: string;
+  accountId: string;
+  displayName: string;
+  createdAt: string;
+  expiresAt: number;
 }
 
 export interface SharedStateStore {
@@ -34,6 +52,18 @@ export interface SharedStateStore {
     syncKeyHash: string,
     payload: unknown
   ): Promise<{ updatedAt: string }>;
+  getUserAccount(accountIdHash: string): Promise<UserAccountRecord | null>;
+  createUserAccount(
+    accountIdHash: string,
+    record: UserAccountRecord
+  ): Promise<{ created: boolean }>;
+  getAuthSession(tokenHash: string): Promise<AuthSessionRecord | null>;
+  saveAuthSession(
+    tokenHash: string,
+    session: AuthSessionRecord,
+    ttlSeconds?: number
+  ): Promise<void>;
+  deleteAuthSession(tokenHash: string): Promise<void>;
 }
 
 function assertValidSyncKeyHash(syncKeyHash: string): string {
@@ -89,6 +119,8 @@ export function createDiskAtomicStateStore(dataDir: string = DEFAULT_DATA_DIR): 
   const ledgerFile = path.join(dataDir, 'server-usage-ledger.json');
   const cooldownsFile = path.join(dataDir, 'model-cooldowns.json');
   const workspacesDir = path.join(dataDir, 'workspaces');
+  const usersDir = path.join(dataDir, 'users');
+  const sessionsDir = path.join(dataDir, 'sessions');
 
   let cachedLedgerMtime = -1;
   let cachedLedger: GeminiUsageLogEntry[] = [];
@@ -243,6 +275,74 @@ export function createDiskAtomicStateStore(dataDir: string = DEFAULT_DATA_DIR): 
       writeAtomicJson(targetFile, { updatedAt, payload });
       return { updatedAt };
     },
+
+    async getUserAccount(accountIdHash: string) {
+      const cleanHash = assertValidSyncKeyHash(accountIdHash);
+      const targetFile = path.join(usersDir, `${cleanHash}.json`);
+      const parsed = readJsonIfExists<UserAccountRecord>(targetFile);
+      if (
+        !parsed ||
+        typeof parsed !== 'object' ||
+        typeof parsed.userId !== 'string' ||
+        typeof parsed.passwordHash !== 'string'
+      ) {
+        return null;
+      }
+      return parsed;
+    },
+
+    async createUserAccount(accountIdHash: string, record: UserAccountRecord) {
+      const cleanHash = assertValidSyncKeyHash(accountIdHash);
+      const targetFile = path.join(usersDir, `${cleanHash}.json`);
+      if (fs.existsSync(targetFile)) {
+        return { created: false };
+      }
+      writeAtomicJson(targetFile, record);
+      return { created: true };
+    },
+
+    async getAuthSession(tokenHash: string) {
+      const cleanHash = assertValidSyncKeyHash(tokenHash);
+      const targetFile = path.join(sessionsDir, `${cleanHash}.json`);
+      const parsed = readJsonIfExists<AuthSessionRecord>(targetFile);
+      if (
+        !parsed ||
+        typeof parsed !== 'object' ||
+        typeof parsed.userId !== 'string' ||
+        typeof parsed.expiresAt !== 'number'
+      ) {
+        return null;
+      }
+      if (parsed.expiresAt <= Date.now()) {
+        try {
+          if (fs.existsSync(targetFile)) fs.unlinkSync(targetFile);
+        } catch {
+          // Ignore cleanup failure
+        }
+        return null;
+      }
+      return parsed;
+    },
+
+    async saveAuthSession(
+      tokenHash: string,
+      session: AuthSessionRecord,
+      _ttlSeconds: number = DEFAULT_SESSION_TTL_SECONDS
+    ) {
+      const cleanHash = assertValidSyncKeyHash(tokenHash);
+      const targetFile = path.join(sessionsDir, `${cleanHash}.json`);
+      writeAtomicJson(targetFile, session);
+    },
+
+    async deleteAuthSession(tokenHash: string) {
+      const cleanHash = assertValidSyncKeyHash(tokenHash);
+      const targetFile = path.join(sessionsDir, `${cleanHash}.json`);
+      try {
+        if (fs.existsSync(targetFile)) fs.unlinkSync(targetFile);
+      } catch {
+        // Ignore cleanup failure
+      }
+    },
   };
 }
 
@@ -394,6 +494,69 @@ export function createUpstashRedisRestStore(
         ['SET', `physica:ws:${cleanHash}`, JSON.stringify(record), 'EX', String(WORKSPACE_TTL_SECONDS)],
       ]);
       return { updatedAt };
+    },
+
+    async getUserAccount(accountIdHash: string) {
+      const cleanHash = assertValidSyncKeyHash(accountIdHash);
+      const [raw] = await runPipeline([['GET', `physica:user:${cleanHash}`]]);
+      if (typeof raw !== 'string' || !raw) return null;
+      try {
+        const parsed = JSON.parse(raw) as UserAccountRecord;
+        if (!parsed || typeof parsed.userId !== 'string' || typeof parsed.passwordHash !== 'string') {
+          return null;
+        }
+        return parsed;
+      } catch {
+        return null;
+      }
+    },
+
+    async createUserAccount(accountIdHash: string, record: UserAccountRecord) {
+      const cleanHash = assertValidSyncKeyHash(accountIdHash);
+      const [res] = await runPipeline([
+        ['SET', `physica:user:${cleanHash}`, JSON.stringify(record), 'NX'],
+      ]);
+      return { created: res === 'OK' };
+    },
+
+    async getAuthSession(tokenHash: string) {
+      const cleanHash = assertValidSyncKeyHash(tokenHash);
+      const [raw] = await runPipeline([['GET', `physica:sess:${cleanHash}`]]);
+      if (typeof raw !== 'string' || !raw) return null;
+      try {
+        const parsed = JSON.parse(raw) as AuthSessionRecord;
+        if (!parsed || typeof parsed.userId !== 'string' || typeof parsed.expiresAt !== 'number') {
+          return null;
+        }
+        if (parsed.expiresAt <= Date.now()) {
+          await runPipeline([['DEL', `physica:sess:${cleanHash}`]]).catch(() => undefined);
+          return null;
+        }
+        return parsed;
+      } catch {
+        return null;
+      }
+    },
+
+    async saveAuthSession(
+      tokenHash: string,
+      session: AuthSessionRecord,
+      ttlSeconds: number = DEFAULT_SESSION_TTL_SECONDS
+    ) {
+      const cleanHash = assertValidSyncKeyHash(tokenHash);
+      const safeTtl = Math.max(60, Math.round(ttlSeconds));
+      await runPipeline([
+        ['SET', `physica:sess:${cleanHash}`, JSON.stringify(session), 'EX', String(safeTtl)],
+      ]);
+    },
+
+    async deleteAuthSession(tokenHash: string) {
+      const cleanHash = assertValidSyncKeyHash(tokenHash);
+      try {
+        await runPipeline([['DEL', `physica:sess:${cleanHash}`]]);
+      } catch {
+        // Ignore transient cleanup error
+      }
     },
   };
 }

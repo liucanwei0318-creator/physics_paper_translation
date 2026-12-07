@@ -60,6 +60,52 @@ test('createDiskAtomicStateStore persists cooldowns, ledger, rate limits, and wo
     assert.ok(saved.updatedAt);
     const pulled = await storeB.getWorkspaceSnapshot(hash);
     assert.deepEqual(pulled?.payload, { paperTitleEn: 'QFT Notes' });
+
+    // Accounts and sessions
+    const accountHash = crypto.createHash('sha256').update('user-alpha').digest('hex');
+    const created1 = await storeA.createUserAccount(accountHash, {
+      userId: 'u-alpha',
+      accountId: 'alpha@example.com',
+      displayName: 'Alpha',
+      passwordSalt: 'salt-1',
+      passwordHash: 'hash-1',
+      createdAt: '2026-12-07T00:00:00.000Z',
+    });
+    const created2 = await storeB.createUserAccount(accountHash, {
+      userId: 'u-alpha-dup',
+      accountId: 'alpha@example.com',
+      displayName: 'Alpha Dup',
+      passwordSalt: 'salt-2',
+      passwordHash: 'hash-2',
+      createdAt: '2026-12-07T00:00:00.000Z',
+    });
+    assert.equal(created1.created, true);
+    assert.equal(created2.created, false);
+    const fetchedUser = await storeB.getUserAccount(accountHash);
+    assert.equal(fetchedUser?.userId, 'u-alpha');
+
+    const sessHash = crypto.createHash('sha256').update('sess-alpha').digest('hex');
+    await storeA.saveAuthSession(sessHash, {
+      userId: 'u-alpha',
+      accountId: 'alpha@example.com',
+      displayName: 'Alpha',
+      createdAt: '2026-12-07T00:00:00.000Z',
+      expiresAt: Date.now() + 60_000,
+    });
+    assert.equal((await storeB.getAuthSession(sessHash))?.userId, 'u-alpha');
+
+    const expiredHash = crypto.createHash('sha256').update('sess-expired').digest('hex');
+    await storeA.saveAuthSession(expiredHash, {
+      userId: 'u-alpha',
+      accountId: 'alpha@example.com',
+      displayName: 'Alpha',
+      createdAt: '2026-12-07T00:00:00.000Z',
+      expiresAt: Date.now() - 1000,
+    });
+    assert.equal(await storeB.getAuthSession(expiredHash), null);
+
+    await storeB.deleteAuthSession(sessHash);
+    assert.equal(await storeA.getAuthSession(sessHash), null);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -84,6 +130,9 @@ test('createUpstashRedisRestStore dispatches Redis REST pipeline commands accura
       if (op === 'PEXPIRE') return { result: 1 };
       if (op === 'GET') return { result: kvStore.get(cmd[1]) ?? null };
       if (op === 'SET') {
+        if (cmd.includes('NX') && kvStore.has(cmd[1])) {
+          return { result: null };
+        }
         kvStore.set(cmd[1], cmd[2]);
         return { result: 'OK' };
       }
@@ -138,5 +187,39 @@ test('createUpstashRedisRestStore dispatches Redis REST pipeline commands accura
   await store.saveWorkspaceSnapshot(hash, { materials: [{ id: 'm1' }] });
   const ws = await store.getWorkspaceSnapshot(hash);
   assert.deepEqual(ws?.payload, { materials: [{ id: 'm1' }] });
+
+  const accountHash = crypto.createHash('sha256').update('redis-user').digest('hex');
+  const reg1 = await store.createUserAccount(accountHash, {
+    userId: 'u-redis',
+    accountId: 'redis@example.com',
+    displayName: 'Redis User',
+    passwordSalt: 's',
+    passwordHash: 'h',
+    createdAt: '2026-12-07T00:00:00.000Z',
+  });
+  const reg2 = await store.createUserAccount(accountHash, {
+    userId: 'u-redis-2',
+    accountId: 'redis@example.com',
+    displayName: 'Redis User 2',
+    passwordSalt: 's2',
+    passwordHash: 'h2',
+    createdAt: '2026-12-07T00:00:00.000Z',
+  });
+  assert.equal(reg1.created, true);
+  assert.equal(reg2.created, false);
+  assert.equal((await store.getUserAccount(accountHash))?.userId, 'u-redis');
+
+  const tokHash = crypto.createHash('sha256').update('redis-tok').digest('hex');
+  await store.saveAuthSession(tokHash, {
+    userId: 'u-redis',
+    accountId: 'redis@example.com',
+    displayName: 'Redis User',
+    createdAt: '2026-12-07T00:00:00.000Z',
+    expiresAt: Date.now() + 60_000,
+  });
+  assert.equal((await store.getAuthSession(tokHash))?.displayName, 'Redis User');
+  await store.deleteAuthSession(tokHash);
+  assert.equal(await store.getAuthSession(tokHash), null);
+
   assert.ok(capturedCommands.length >= 6);
 });

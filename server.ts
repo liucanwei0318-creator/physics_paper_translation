@@ -18,6 +18,7 @@ import { registerTranslationRoutes } from './server/routes/translationRoutes.ts'
 import { registerPdfRoutes } from './server/routes/pdfRoutes.ts';
 import { registerCompanionRoutes } from './server/routes/companionRoutes.ts';
 import { registerWorkspaceRoutes } from './server/routes/workspaceRoutes.ts';
+import { registerAuthRoutes } from './server/routes/authRoutes.ts';
 import { sharedStateStore } from './server/stateStore.ts';
 
 dotenv.config();
@@ -44,6 +45,7 @@ async function startServer() {
   // Scope large JSON body limits strictly to PDF uploads and workspace cloud sync; keep default bounded
   app.use('/api/parse-pdf', express.json({ limit: '35mb' }));
   app.use('/api/workspace-sync', express.json({ limit: '20mb' }));
+  app.use('/api/auth/workspace', express.json({ limit: '20mb' }));
   app.use(express.json({ limit: '4mb' }));
 
   // Return clean JSON errors for malformed JSON or oversized request payloads
@@ -118,6 +120,7 @@ async function startServer() {
   registerPdfRoutes(app);
   registerCompanionRoutes(app);
   registerWorkspaceRoutes(app);
+  registerAuthRoutes(app);
 
   const distPath = path.join(__dirname, 'dist');
   const distIndexHtml = path.join(distPath, 'index.html');

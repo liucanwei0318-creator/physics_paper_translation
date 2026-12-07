@@ -465,3 +465,12 @@ export interface PersistedWorkspaceState {
   savedPapersArchive?: ArchivedPaperEntry[];
   settings?: WorkspaceSettings;
 }
+
+export interface AuthUserProfile {
+  userId: string;
+  accountId: string;
+  displayName: string;
+  createdAt: string;
+}
+
+export type CloudSyncState = 'idle' | 'syncing' | 'synced' | 'error';

@@ -68,6 +68,7 @@ import {
 } from './utils/archiveIdbStorage';
 import { normalizeWorkspaceSettings } from './utils/annotationSettings';
 import { useChunkedTranslation } from './hooks/useChunkedTranslation';
+import { useCloudAccountSync } from './hooks/useCloudAccountSync';
 import { KnowledgeStageView } from './components/KnowledgeStageView';
 import { PreAnalysisStageView } from './components/PreAnalysisStageView';
 import { TranslationDocumentView } from './components/TranslationDocumentView';
@@ -105,6 +106,9 @@ const QuotaAndModelModal = lazyWithRetry(() =>
 );
 const AcademicExportModal = lazyWithRetry(() =>
   import('./components/AcademicExportModal').then((m) => ({ default: m.AcademicExportModal }))
+);
+const AccountAuthModal = lazyWithRetry(() =>
+  import('./components/AccountAuthModal').then((m) => ({ default: m.AccountAuthModal }))
 );
 
 export type { PersistedWorkspaceState };
@@ -225,12 +229,14 @@ export default function App() {
     saved?.savedPapersArchive ?? []
   );
   const [historyModalOpen, setHistoryModalOpen] = useState<boolean>(false);
+  const [accountModalOpen, setAccountModalOpen] = useState<boolean>(false);
   const [toastBanner, setToastBanner] = useState<string | null>(null);
   const [exportModalOpen, setExportModalOpen] = useState<boolean>(false);
 
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const idbReadyRef = useRef<boolean>(false);
   const quotaToastShownRef = useRef<boolean>(false);
+  const recordDeletedPaperRef = useRef<(paperId: string) => void>(() => {});
 
   useEffect(() => {
     return () => {
@@ -665,6 +671,7 @@ export default function App() {
   const handleDeleteArchivedPaper = (paperId: string) => {
     const target = savedPapersArchive.find((p) => p.paperId === paperId);
     setSavedPapersArchive((prev) => removeArchivedPaper(prev, paperId));
+    recordDeletedPaperRef.current(paperId);
     if (target) {
       showToast(`已从历史论文库中移除《${target.titleZh}》。`);
     }
@@ -690,56 +697,81 @@ export default function App() {
     showToast(`已导出《${entry.titleZh}》的 Markdown + LaTeX 学术批注文稿。`);
   };
 
-  const handleApplySyncedWorkspace = (
-    nextState: PersistedWorkspaceState,
-    sourceLabel: string
-  ) => {
-    setMaterials(nextState.materials || []);
-    setKnowledgeNodes(nextState.knowledgeNodes || []);
-    setReport(nextState.report ?? null);
-    setCurrentPreAnalysis(nextState.currentPreAnalysis ?? null);
-    setCurrentDocument(nextState.currentDocument ?? null);
-    setPaperTitleEn(nextState.paperTitleEn || '');
-    setPaperAuthors(nextState.paperAuthors || '');
-    setPaperArxivId(nextState.paperArxivId || '');
-    setPaperRawText(nextState.paperRawText || '');
-    setIsPreAnalysisConfirmed(Boolean(nextState.isPreAnalysisConfirmed));
-    setFeedbackHistory(nextState.feedbackHistory || []);
-    setPaperChatHistory(nextState.paperChatHistory || {});
-    setActiveParagraphByPaperId(nextState.activeParagraphByPaperId || {});
-    setDerivationMindMapsByPaperId(nextState.derivationMindMapsByPaperId || {});
-    setInProgressTranslation(nextState.inProgressTranslation ?? null);
-    const nextArchive = nextState.savedPapersArchive || [];
-    setSavedPapersArchive(nextArchive);
-    if (isIndexedDbAvailable()) {
-      void saveArchivedPapersToIdb(nextArchive);
-    }
-    if (nextState.settings) {
-      const normalizedSettings = normalizeWorkspaceSettings(nextState.settings);
-      setAnnotationDetailLevel(normalizedSettings.annotationDetailLevel);
-      if (normalizedSettings.manuscriptWidthPercent !== undefined) {
-        setManuscriptWidthPercent(normalizedSettings.manuscriptWidthPercent);
+  const handleApplySyncedWorkspace = useCallback(
+    (
+      nextState: PersistedWorkspaceState,
+      sourceLabel: string,
+      options?: { silent?: boolean }
+    ) => {
+      setMaterials(nextState.materials || []);
+      setKnowledgeNodes(nextState.knowledgeNodes || []);
+      setReport(nextState.report ?? null);
+      setCurrentPreAnalysis(nextState.currentPreAnalysis ?? null);
+      setCurrentDocument(nextState.currentDocument ?? null);
+      setPaperTitleEn(nextState.paperTitleEn || '');
+      setPaperAuthors(nextState.paperAuthors || '');
+      setPaperArxivId(nextState.paperArxivId || '');
+      setPaperRawText(nextState.paperRawText || '');
+      setIsPreAnalysisConfirmed(Boolean(nextState.isPreAnalysisConfirmed));
+      setFeedbackHistory(nextState.feedbackHistory || []);
+      setPaperChatHistory(nextState.paperChatHistory || {});
+      setActiveParagraphByPaperId(nextState.activeParagraphByPaperId || {});
+      setDerivationMindMapsByPaperId(nextState.derivationMindMapsByPaperId || {});
+      setInProgressTranslation(nextState.inProgressTranslation ?? null);
+      const nextArchive = nextState.savedPapersArchive || [];
+      setSavedPapersArchive(nextArchive);
+      if (isIndexedDbAvailable()) {
+        void saveArchivedPapersToIdb(nextArchive);
       }
-      if (normalizedSettings.preferredGeminiModel) {
-        setPreferredGeminiModel(normalizedSettings.preferredGeminiModel);
+      if (nextState.settings) {
+        const normalizedSettings = normalizeWorkspaceSettings(nextState.settings);
+        setAnnotationDetailLevel(normalizedSettings.annotationDetailLevel);
+        if (normalizedSettings.manuscriptWidthPercent !== undefined) {
+          setManuscriptWidthPercent(normalizedSettings.manuscriptWidthPercent);
+        }
+        if (normalizedSettings.preferredGeminiModel) {
+          setPreferredGeminiModel(normalizedSettings.preferredGeminiModel);
+        }
+        if (normalizedSettings.modelRoutingMode) {
+          setModelRoutingMode(normalizedSettings.modelRoutingMode);
+        }
+        if (normalizedSettings.geminiAccountTier) {
+          setGeminiAccountTier(normalizedSettings.geminiAccountTier);
+        }
+        if (normalizedSettings.dailyTokenBudget) {
+          setDailyTokenBudget(normalizedSettings.dailyTokenBudget);
+        }
       }
-      if (normalizedSettings.modelRoutingMode) {
-        setModelRoutingMode(normalizedSettings.modelRoutingMode);
+      if (!options?.silent && nextState.activeTab) {
+        setActiveTab(nextState.activeTab);
       }
-      if (normalizedSettings.geminiAccountTier) {
-        setGeminiAccountTier(normalizedSettings.geminiAccountTier);
+      if (!options?.silent) {
+        showToast(
+          `● 已通过「${sourceLabel}」同步恢复工作区（${nextState.materials.length} 部教材、${nextArchive.length} 篇历史论文）。`
+        );
       }
-      if (normalizedSettings.dailyTokenBudget) {
-        setDailyTokenBudget(normalizedSettings.dailyTokenBudget);
-      }
-    }
-    if (nextState.activeTab) {
-      setActiveTab(nextState.activeTab);
-    }
-    showToast(
-      `● 已通过「${sourceLabel}」同步恢复工作区（${nextState.materials.length} 部教材、${nextArchive.length} 篇历史论文）。`
-    );
-  };
+    },
+    [showToast]
+  );
+
+  const {
+    authUser,
+    persistenceMode: cloudPersistenceMode,
+    cloudSyncState,
+    lastCloudSyncAt,
+    cloudSyncError,
+    handleAuthenticated,
+    handleLogout,
+    syncNow,
+    recordDeletedPaperId,
+  } = useCloudAccountSync({
+    currentWorkspaceState,
+    isTranslatingFull,
+    onApplyCloudWorkspace: handleApplySyncedWorkspace,
+    showToast,
+  });
+
+  recordDeletedPaperRef.current = recordDeletedPaperId;
 
   const exportedMarkdownText = React.useMemo(
     () =>
@@ -780,6 +812,9 @@ export default function App() {
           dailyRpdLimit={activeOfficialQuota.limits.rpd}
           annotationDetailLevel={annotationDetailLevel}
           savedPapersCount={savedPapersArchive.length}
+          authUser={authUser}
+          cloudSyncState={cloudSyncState}
+          onOpenAccountModal={() => setAccountModalOpen(true)}
           onOpenQuotaModal={() => setQuotaModalOpen(true)}
           onOpenHistoryModal={() => setHistoryModalOpen(true)}
           onOpenExportModal={() => setExportModalOpen(true)}
@@ -973,6 +1008,31 @@ export default function App() {
               onResumeInProgressTranslation={handleResumeIncompleteTranslation}
               workspaceSnapshot={currentWorkspaceState}
               onApplyWorkspaceSnapshot={handleApplySyncedWorkspace}
+              authUser={authUser}
+              cloudSyncState={cloudSyncState}
+              lastCloudSyncAt={lastCloudSyncAt}
+              onOpenAccountModal={() => setAccountModalOpen(true)}
+              onSyncAccountNow={() => void syncNow()}
+            />
+          </Suspense>
+        )}
+
+        {accountModalOpen && (
+          <Suspense fallback={null}>
+            <AccountAuthModal
+              isOpen={accountModalOpen}
+              onClose={() => setAccountModalOpen(false)}
+              authUser={authUser}
+              cloudSyncState={cloudSyncState}
+              lastCloudSyncAt={lastCloudSyncAt}
+              cloudSyncError={cloudSyncError}
+              persistenceMode={cloudPersistenceMode}
+              archivedPapersCount={savedPapersArchive.length}
+              materialsCount={materials.length}
+              onAuthenticated={handleAuthenticated}
+              onLogout={handleLogout}
+              onSyncNow={syncNow}
+              onOpenHistoryModal={() => setHistoryModalOpen(true)}
             />
           </Suspense>
         )}

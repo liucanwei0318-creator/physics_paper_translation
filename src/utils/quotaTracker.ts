@@ -898,7 +898,8 @@ export async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Pr
     !urlStr.includes('/api/probe-models') &&
     !urlStr.includes('/api/fetch-arxiv') &&
     !urlStr.includes('/api/arxiv-asset') &&
-    !urlStr.includes('/api/workspace-sync')
+    !urlStr.includes('/api/workspace-sync') &&
+    !urlStr.includes('/api/auth')
   ) {
     try {
       const cloned = response.clone();
