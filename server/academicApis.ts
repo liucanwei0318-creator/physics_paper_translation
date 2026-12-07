@@ -421,6 +421,11 @@ interface CrossRefItemPayload {
 
 function formatCrossRefItem(it: CrossRefItemPayload): GroundingSource | null {
   if (!it.title || it.title.length === 0 || !it.DOI) return null;
+  const cleanTitle = String(it.title[0])
+    .replace(/<[^>]+>/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleanTitle) return null;
   const authors = (it.author || [])
     .slice(0, 4)
     .map((a) => `${a.given || ''} ${a.family || ''}`.trim())
@@ -429,7 +434,7 @@ function formatCrossRefItem(it: CrossRefItemPayload): GroundingSource | null {
   const year = it.issued?.['date-parts']?.[0]?.[0] || '';
   const journal = it['container-title']?.[0] || '';
   return {
-    title: `${it.title[0]}${authors ? ` — ${authors}` : ''}${year ? ` (${year})` : ''}`,
+    title: `${cleanTitle}${authors ? ` — ${authors}` : ''}${year ? ` (${year})` : ''}`,
     uri: `https://doi.org/${it.DOI}`,
     sourceType: 'CrossRef' as const,
     snippet: [

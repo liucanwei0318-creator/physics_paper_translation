@@ -78,15 +78,16 @@ physics_paper_translation/
 │   │   ├── history/                  # 历史归档子视图：WorkspaceCloudSyncPanel
 │   │   ├── knowledge/                # 阶段一子视图：KnowledgeReportCard, AddedMaterialCard, KnowledgeNodeMatrix, InlineWebSearchPanel, LiveScopePreviewBox
 │   │   ├── layout/                   # 布局框架子视图：WorkspaceHeader, EmptyStageGateCard
-│   │   ├── preanalysis/              # 阶段二子视图：TranslationProgressPanel
+│   │   ├── preanalysis/              # 阶段二子视图：PreAnalysisReportPanel, TranslationProgressPanel
 │   │   ├── quota/                    # 设置中心子视图：OfficialQuotaMatrixSection, TokenUsageAuditSection
-│   │   ├── translation/              # 阶段三子视图：AnnotationCard, CompanionChatPanel, ManuscriptFigureCard, ManuscriptParagraphCard, SplitPaneResizer, TranslationToolbar
+│   │   ├── translation/              # 阶段三子视图：AnnotationCard, CompanionChatPanel, ManuscriptFigureCard, ManuscriptParagraphCard, SplitPaneResizer, TranslationToolbar, TranslationStatusBanners
+│   │   ├── verification/             # 阶段四子视图：TerminologyCloudSection
 │   │   └── *.tsx                     # 四阶段工作台、KaTeX 渲染与多格式导出/历史档案/模型设置弹窗
 │   ├── data/
 │   │   ├── geminiModelProfiles.ts    # Gemini 五档模型档案与官方 Free/Tier 1 配额表
 │   │   └── textbookCatalog.ts        # 经典物理教材标准目录库 (Landau, Peskin, Sakurai 等)
-│   ├── hooks/                        # useCloudAccountSync, useChunkedTranslation, useModalEscape
+│   ├── hooks/                        # useKnowledgeWorkspace, useCompanionReading, useCloudAccountSync, useChunkedTranslation, useModalEscape
 │   ├── types/                        # 前后端共享领域类型定义 (physics.ts)
-│   └── utils/                        # 账号鉴权客户端 (authClient)、分节切分/规范化、arXiv/插图标记、双栏 PDF 重排与云端合并
+│   └── utils/                        # 浏览器客户端与配额 (apiClient, quotaTracker)、账号鉴权 (authClient)、分节切分/规范化、arXiv/插图标记与云端合并
 └── tests/                            # Node 原生单元测试套件 (node --test tests/*.test.ts)
 ```

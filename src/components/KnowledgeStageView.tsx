@@ -11,6 +11,7 @@ import { computeKnowledgeMetrics } from '../utils/knowledgeEngine';
 import {
   analyzeMaterialScopeDeterministically,
   matchTextbookCatalog,
+  rebuildMaterialFromChapterBreakdown,
   TextbookCatalogChapter,
 } from '../utils/scopeParser';
 import {
@@ -357,36 +358,7 @@ export const KnowledgeStageView: React.FC<KnowledgeStageViewProps> = ({
 
       const hasManualOverrides = Object.keys(previewChapterOverrides).length > 0;
 
-      const explicitMastered = hasManualOverrides
-        ? masteredChs.flatMap((ch) =>
-            ch.coreConcepts
-              .slice(0, 2)
-              .map((c) => `第 ${ch.chapterNumber} 章（${ch.chapterTitleZh}）：${c}`)
-          )
-        : Array.isArray(data.explicitMastered)
-        ? data.explicitMastered
-        : [];
-
-      const inferredMastered = hasManualOverrides
-        ? partialChs.map(
-            (ch) => `第 ${ch.chapterNumber} 章（${ch.chapterTitleZh}）：${ch.coreConcepts.join('、')}`
-          )
-        : Array.isArray(data.inferredMastered)
-        ? data.inferredMastered
-        : [];
-
-      const unlearnedOrSkipped = hasManualOverrides
-        ? unreadChs.map(
-            (ch) =>
-              `未读第 ${ch.chapterNumber} 章《${ch.chapterTitleZh}》：${ch.coreConcepts
-                .slice(0, 2)
-                .join('、')}`
-          )
-        : Array.isArray(data.unlearnedOrSkipped)
-        ? data.unlearnedOrSkipped
-        : [];
-
-      const newMat: ReadingMaterial = {
+      const baseMat: ReadingMaterial = {
         id: newMatId,
         title: title.trim(),
         authors: data.authors || authors.trim() || '学术作者',
@@ -397,9 +369,9 @@ export const KnowledgeStageView: React.FC<KnowledgeStageViewProps> = ({
           data.parsedScopeSummary ||
           `已精确识别：已读掌握 ${masteredChs.length} 章 (K1)，接触过 ${partialChs.length} 章 (K2)，未读 ${unreadChs.length} 章 (K3)`,
         chapterBreakdown: finalBreakdown,
-        explicitMastered,
-        inferredMastered,
-        unlearnedOrSkipped,
+        explicitMastered: Array.isArray(data.explicitMastered) ? data.explicitMastered : [],
+        inferredMastered: Array.isArray(data.inferredMastered) ? data.inferredMastered : [],
+        unlearnedOrSkipped: Array.isArray(data.unlearnedOrSkipped) ? data.unlearnedOrSkipped : [],
         mathTools: Array.isArray(data.mathTools) ? data.mathTools : [],
         keyTheoremsAndFormulas: Array.isArray(data.keyTheoremsAndFormulas)
           ? data.keyTheoremsAndFormulas
@@ -415,7 +387,16 @@ export const KnowledgeStageView: React.FC<KnowledgeStageViewProps> = ({
         verifiedSources: Array.isArray(data.verifiedSources) ? data.verifiedSources : [],
       };
 
-      const extractedNodes: KnowledgeNode[] = Array.isArray(data.extractedNodes)
+      const overrideResult =
+        hasManualOverrides && finalBreakdown.length > 0
+          ? rebuildMaterialFromChapterBreakdown(baseMat, finalBreakdown)
+          : null;
+
+      const newMat: ReadingMaterial = overrideResult ? overrideResult.updatedMaterial : baseMat;
+
+      const extractedNodes: KnowledgeNode[] = overrideResult
+        ? overrideResult.rebuiltNodesForMaterial
+        : Array.isArray(data.extractedNodes)
         ? data.extractedNodes.map((n: Record<string, string>, idx: number) => ({
             id: `kn-${newMatId}-${idx}`,
             conceptNameZh: n.conceptNameZh || `${title.trim()} 知识点`,

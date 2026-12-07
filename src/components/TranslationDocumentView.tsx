@@ -5,7 +5,6 @@ import {
   ReadingMaterial,
   PrecisionAnnotation,
   AnnotationType,
-  TranslatedParagraph,
   PaperChatTurn,
   DerivationMindMapTree,
   AnnotationDetailLevel,
@@ -19,24 +18,17 @@ import {
   clampManuscriptWidthPercent,
   computeManuscriptWidthPercentFromPointer,
 } from '../utils/annotationSettings';
-import {
-  createWelcomeChatTurn,
-  getChatTurnsForPaper,
-  filterChatTurnsByParagraph,
-  countUserQuestionsByParagraph,
-} from '../utils/workspacePersistence';
-import { buildDeterministicDerivationMindMap } from '../utils/derivationMindMap';
+import { useCompanionReading } from '../hooks/useCompanionReading';
 import { MixedAcademicText } from './LatexRenderer';
 import { DiagnosticAlert } from './DiagnosticAlert';
 import { TranslationToolbar } from './translation/TranslationToolbar';
+import { TranslationStatusBanners } from './translation/TranslationStatusBanners';
 import { ManuscriptParagraphCard } from './translation/ManuscriptParagraphCard';
 import { SplitPaneResizer } from './translation/SplitPaneResizer';
 import {
   CompanionChatPanel,
   type FlattenedParagraphLocation,
 } from './translation/CompanionChatPanel';
-import { apiFetch } from '../utils/quotaTracker';
-import { RefreshCw, History } from 'lucide-react';
 
 const MANUSCRIPT_WIDTH_CLASSES: Record<number, string> = {
   36: 'lg:w-[36%]',
@@ -343,76 +335,44 @@ export const TranslationDocumentView: React.FC<TranslationDocumentViewProps> = (
     setLocationUpdateMode('selection');
   };
 
-  const [chatInput, setChatInput] = useState('');
-  const [isSendingChat, setIsSendingChat] = useState(false);
-  const [chatTurns, setChatTurns] = useState<PaperChatTurn[]>(() =>
-    persistedChatTurns && persistedChatTurns.length > 0
-      ? persistedChatTurns
-      : [createWelcomeChatTurn(paperDoc, flatLocations[0]?.paragraph.id)]
-  );
-  const chatTurnsRef = useRef<PaperChatTurn[]>(chatTurns);
-  const chatScrollRef = useRef<HTMLDivElement | null>(null);
-  const chatPanelRef = useRef<HTMLElement | null>(null);
-  const chatInputRef = useRef<HTMLInputElement | null>(null);
-  const lastPaperIdRef = useRef<string>(paperDoc.paperId);
-
-  const [mindMapsByParaId, setMindMapsByParaId] = useState<Record<string, DerivationMindMapTree>>(
-    () => persistedMindMaps ?? {}
-  );
-  const mindMapsRef = useRef<Record<string, DerivationMindMapTree>>(mindMapsByParaId);
-  const [openMindMapIds, setOpenMindMapIds] = useState<Set<string>>(
-    () => new Set(Object.keys(persistedMindMaps ?? {}))
-  );
-  const [generatingMindMapParaId, setGeneratingMindMapParaId] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (lastPaperIdRef.current !== paperDoc.paperId) {
-      lastPaperIdRef.current = paperDoc.paperId;
-      const restored =
-        persistedChatTurns && persistedChatTurns.length > 0
-          ? persistedChatTurns
-          : getChatTurnsForPaper(undefined, paperDoc);
-      chatTurnsRef.current = restored;
-      setChatTurns(restored);
-      setOnlyCurrentParagraphChat(false);
-
-      const restoredMaps = persistedMindMaps ?? {};
-      mindMapsRef.current = restoredMaps;
-      setMindMapsByParaId(restoredMaps);
-      setOpenMindMapIds(new Set(Object.keys(restoredMaps)));
-    }
-  }, [paperDoc, persistedChatTurns, persistedMindMaps]);
-
-  const commitChatTurns = useCallback(
-    (updater: (prev: PaperChatTurn[]) => PaperChatTurn[]) => {
-      const next = updater(chatTurnsRef.current);
-      chatTurnsRef.current = next;
-      setChatTurns(next);
-      onChatTurnsChange?.(paperDoc.paperId, next);
-    },
-    [onChatTurnsChange, paperDoc.paperId]
-  );
-
-  const questionCountByParagraph = useMemo(
-    () => countUserQuestionsByParagraph(chatTurns),
-    [chatTurns]
-  );
-
-  const displayedChatTurns = useMemo(
-    () => filterChatTurnsByParagraph(chatTurns, activeParagraphId, onlyCurrentParagraphChat),
-    [chatTurns, activeParagraphId, onlyCurrentParagraphChat]
-  );
-
-  const totalUserQuestions = useMemo(
-    () => chatTurns.filter((t) => t.role === 'user').length,
-    [chatTurns]
-  );
-
-  useEffect(() => {
-    if (chatScrollRef.current) {
-      chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
-    }
-  }, [displayedChatTurns, isSendingChat]);
+  const {
+    chatInput,
+    setChatInput,
+    isSendingChat,
+    chatScrollRef,
+    chatPanelRef,
+    chatInputRef,
+    mindMapsByParaId,
+    openMindMapIds,
+    setOpenMindMapIds,
+    generatingMindMapParaId,
+    questionCountByParagraph,
+    displayedChatTurns,
+    totalUserQuestions,
+    handleClearPaperChatHistory,
+    handleSendChatMessage,
+    handlePinChatAnswerToManuscript,
+    handleGenerateMindMap,
+  } = useCompanionReading({
+    paperDoc,
+    flatLocations,
+    activeParagraphId,
+    setActiveParagraphId,
+    focusedAnnotation,
+    selectedTextSnippet,
+    activeLocationObj,
+    activeLocationBadge,
+    onlyCurrentParagraphChat,
+    setOnlyCurrentParagraphChat,
+    knowledgeNodes,
+    materials,
+    annotationDetailLevel,
+    persistedChatTurns,
+    onChatTurnsChange,
+    persistedMindMaps,
+    onMindMapsChange,
+    onAppendAnnotation,
+  });
 
   let visibleAnnotations = 0;
   let suppressedK1Count = 0;
@@ -468,169 +428,6 @@ export const TranslationDocumentView: React.FC<TranslationDocumentViewProps> = (
     }
   };
 
-  const handleClearPaperChatHistory = () => {
-    const fresh = [createWelcomeChatTurn(paperDoc, activeParagraphId)];
-    chatTurnsRef.current = fresh;
-    setChatTurns(fresh);
-    setOnlyCurrentParagraphChat(false);
-    onChatTurnsChange?.(paperDoc.paperId, fresh);
-  };
-
-  const handleSendChatMessage = async (
-    customPrompt?: string,
-    overrideContext?: { paraId?: string; ann?: PrecisionAnnotation | null; selectedSentence?: string }
-  ) => {
-    const messageToSend = (customPrompt ?? chatInput).trim();
-    if (!messageToSend || isSendingChat) return;
-
-    const targetParaId = overrideContext?.paraId || activeParagraphId;
-    const targetAnn =
-      overrideContext && 'ann' in overrideContext ? overrideContext.ann : focusedAnnotation;
-    const effectiveSnippet =
-      overrideContext && 'selectedSentence' in overrideContext
-        ? overrideContext.selectedSentence
-        : selectedTextSnippet;
-
-    const currentLoc =
-      flatLocations.find((l) => l.paragraph.id === targetParaId) ||
-      activeLocationObj ||
-      flatLocations[0];
-    const currentParaId = currentLoc?.paragraph.id || 'p-1-1';
-    const eqNums = currentLoc?.paragraph.equations?.map((e) => `(${e.number})`).join(', ');
-    const currentBadge = currentLoc
-      ? [
-          `§${currentLoc.sectionNumber}.${currentLoc.paragraph.paragraphIndex}《${currentLoc.sectionTitleZh}》`,
-          eqNums ? `公式 ${eqNums}` : null,
-          targetAnn ? `批注【${targetAnn.targetConceptZh}】` : null,
-          effectiveSnippet ? `句子「${effectiveSnippet.slice(0, 18)}...」` : null,
-        ]
-          .filter(Boolean)
-          .join(' · ')
-      : activeLocationBadge;
-
-    if (onlyCurrentParagraphChat && activeParagraphId !== currentParaId) {
-      setActiveParagraphId(currentParaId);
-    }
-
-    const previousHistory = chatTurnsRef.current
-      .filter((t) => !t.id.startsWith('welcome-') && !t.id.startsWith('err-'))
-      .slice(-8)
-      .map((t) => ({
-        role: t.role,
-        content: t.content,
-        locationLabel: t.locationLabel,
-      }));
-
-    const userTurn: PaperChatTurn = {
-      id: `user-${Date.now()}`,
-      role: 'user',
-      content: messageToSend,
-      locationLabel: currentBadge,
-      paragraphId: currentParaId,
-      timestamp: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
-    };
-
-    commitChatTurns((prev) => [...prev, userTurn]);
-    if (!customPrompt) setChatInput('');
-    setIsSendingChat(true);
-
-    try {
-      const resp = await apiFetch('/api/paper-chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          userMessage: messageToSend,
-          chatHistory: previousHistory,
-          activeLocation: currentLoc
-            ? {
-                sectionNumber: currentLoc.sectionNumber,
-                sectionTitleZh: currentLoc.sectionTitleZh,
-                sectionTitleEn: currentLoc.sectionTitleEn,
-                paragraphId: currentLoc.paragraph.id,
-                paragraphIndex: currentLoc.paragraph.paragraphIndex,
-                statementType: currentLoc.paragraph.statementType,
-                translatedZhText: currentLoc.paragraph.translatedZhText,
-                originalEnExcerpt: currentLoc.paragraph.originalEnExcerpt,
-                equations: currentLoc.paragraph.equations || [],
-                focusedAnnotation: targetAnn
-                  ? {
-                      id: targetAnn.id,
-                      type: targetAnn.type,
-                      targetConceptZh: targetAnn.targetConceptZh,
-                      targetConceptEn: targetAnn.targetConceptEn,
-                      targetEquationOrClause: targetAnn.targetEquationOrClause,
-                      whatItIs: targetAnn.whatItIs,
-                      mathOrPhysicalMechanism: targetAnn.mathOrPhysicalMechanism,
-                    }
-                  : undefined,
-                selectedTextSnippet: effectiveSnippet || undefined,
-              }
-            : undefined,
-          documentContext: {
-            titleZh: paperDoc.titleZh,
-            titleEn: paperDoc.titleEn,
-            authors: paperDoc.authors,
-            abstractZh: paperDoc.abstractZh,
-            allSectionTitles: (paperDoc.sections || []).map(
-              (s) => `${s.sectionNumber} ${s.titleZh}`
-            ),
-          },
-          knowledgeNodes,
-          materials,
-          annotationDetailLevel,
-        }),
-      });
-
-      const data = await resp.json();
-      if (!resp.ok) {
-        throw new Error(data.error || 'Gemini 伴读导师响应失败');
-      }
-
-      const assistantTurn: PaperChatTurn = {
-        id: `ai-${Date.now()}`,
-        role: 'assistant',
-        content: data.replyMarkdown || '已完成针对该段落的推导分析。',
-        locationLabel: data.recognizedLocationSummary || currentBadge,
-        paragraphId: currentParaId,
-        timestamp: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
-        suggestedAnnotation: data.suggestedAnnotation,
-        generationMeta: data.generationMeta,
-        retryPrompt: messageToSend,
-      };
-
-      commitChatTurns((prev) => [...prev, assistantTurn]);
-    } catch (err) {
-      const errMsg = err instanceof Error ? err.message : '请稍后重试';
-      const errorTurn: PaperChatTurn = {
-        id: `err-${Date.now()}`,
-        role: 'assistant',
-        content: `抱歉，回答您在「${currentBadge}」的问题时遇到请求异常：${errMsg}`,
-        locationLabel: currentBadge,
-        paragraphId: currentParaId,
-        timestamp: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
-        generationMeta: {
-          degraded: true,
-          sourceMode: 'deterministic_fallback',
-          errorCode: 'NETWORK_ERROR',
-          reason: errMsg,
-          retryable: true,
-        },
-        retryPrompt: messageToSend,
-      };
-      commitChatTurns((prev) => [...prev, errorTurn]);
-    } finally {
-      setIsSendingChat(false);
-    }
-  };
-
-  const handlePinChatAnswerToManuscript = (turn: PaperChatTurn) => {
-    if (!turn.suggestedAnnotation || !onAppendAnnotation) return;
-    onAppendAnnotation(turn.paragraphId, turn.suggestedAnnotation);
-    commitChatTurns((prev) =>
-      prev.map((t) => (t.id === turn.id ? { ...t, pinnedToManuscript: true } : t))
-    );
-  };
-
   const handleSelectSentenceForInquiry = (
     paraId: string,
     sentence: string,
@@ -656,75 +453,6 @@ export const TranslationDocumentView: React.FC<TranslationDocumentViewProps> = (
     }
   };
 
-  const handleGenerateMindMap = async (
-    para: TranslatedParagraph,
-    sectionNumber: string,
-    sectionTitleZh: string,
-    forceRegenerate: boolean = false
-  ) => {
-    const existingTree = mindMapsRef.current[para.id];
-    if (existingTree && !forceRegenerate) {
-      setOpenMindMapIds((prev) => {
-        const next = new Set(prev);
-        if (next.has(para.id)) next.delete(para.id);
-        else next.add(para.id);
-        return next;
-      });
-      return;
-    }
-
-    setGeneratingMindMapParaId(para.id);
-    setOpenMindMapIds((prev) => new Set(prev).add(para.id));
-
-    let generatedTree: DerivationMindMapTree | null = null;
-    let fallbackReason = 'Gemini 实时推导导图生成失败，已显示基于原文公式构建的本地结构骨架。';
-    try {
-      const resp = await apiFetch('/api/derivation-mindmap', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          paperTitleZh: paperDoc.titleZh,
-          sectionNumber,
-          sectionTitleZh,
-          paragraph: para,
-          knowledgeNodes,
-          annotationDetailLevel,
-        }),
-      });
-      const data = await resp.json();
-      if (resp.ok && data.mindMap) {
-        generatedTree = data.mindMap as DerivationMindMapTree;
-      } else {
-        fallbackReason = data?.error || fallbackReason;
-      }
-    } catch (err) {
-      fallbackReason = err instanceof Error ? err.message : fallbackReason;
-    }
-
-    const finalTree: DerivationMindMapTree =
-      generatedTree || {
-        ...buildDeterministicDerivationMindMap(
-          para,
-          sectionNumber,
-          sectionTitleZh,
-          annotationDetailLevel
-        ),
-        generationMeta: {
-          degraded: true,
-          sourceMode: 'deterministic_fallback',
-          errorCode: 'NETWORK_ERROR',
-          reason: fallbackReason,
-          retryable: true,
-        },
-      };
-
-    const nextMaps = { ...mindMapsRef.current, [para.id]: finalTree };
-    mindMapsRef.current = nextMaps;
-    setMindMapsByParaId(nextMaps);
-    onMindMapsChange?.(paperDoc.paperId, nextMaps);
-    setGeneratingMindMapParaId(null);
-  };
-
   return (
     <div className="space-y-6">
       {/* Document Control & Precision Filter Ribbon */}
@@ -742,119 +470,15 @@ export const TranslationDocumentView: React.FC<TranslationDocumentViewProps> = (
         onExportDocument={onExportDocument}
       />
 
-      {/* Incremental Translation Live Reading / Breakpoint Resume Banner */}
-      {inProgressTranslation &&
-        (() => {
-          const doneCount = inProgressTranslation.outcomes.filter(
-            (o) =>
-              o.status === 'completed' || o.status === 'degraded' || o.status === 'failed'
-          ).length;
-          const totalCount = inProgressTranslation.chunks.length;
-          if (doneCount >= totalCount) return null;
-          return (
-            <div
-              data-testid="incremental-translation-banner"
-              className="p-4 bg-blue-50/90 border border-blue-200 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
-            >
-              <div className="space-y-1">
-                <div className="font-semibold text-blue-950 flex items-center gap-2">
-                  {isTranslatingFull ? (
-                    <>
-                      <RefreshCw className="w-3.5 h-3.5 animate-spin text-blue-600 shrink-0" />
-                      <span>
-                        正在后台边译边存（实时可读模式）：已完成 {doneCount} / {totalCount} 节，新译完的章节将自动追加至下方文稿
-                      </span>
-                    </>
-                  ) : (
-                    <>
-                      <History className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-                      <span>
-                        断点续译就绪：本篇论文已保存前 {doneCount} / {totalCount} 节，尚有{' '}
-                        {totalCount - doneCount} 节待继续翻译
-                      </span>
-                    </>
-                  )}
-                </div>
-                <progress
-                  value={doneCount}
-                  max={Math.max(1, totalCount)}
-                  className="w-full sm:w-80 h-1.5 accent-blue-600 rounded overflow-hidden block"
-                />
-                {isTranslatingFull && translationProgress?.streamingPreviewZh && (
-                  <div
-                    data-testid="sse-streaming-preview"
-                    className="mt-2 p-2.5 bg-white border border-blue-200 rounded text-xs space-y-1 max-w-2xl"
-                  >
-                    <div className="text-[11px] font-mono-tabular text-blue-700 flex items-center justify-between gap-2">
-                      <span>
-                        ● SSE 实时译文流（{translationProgress.streamingHeadingZh || translationProgress.currentSectionLabel}）
-                      </span>
-                      <span>
-                        {translationProgress.streamingModel || 'Gemini'} ·{' '}
-                        {translationProgress.streamingCharsReceived || 0} 字符
-                      </span>
-                    </div>
-                    <div className="text-xs font-academic-serif text-slate-800 max-h-32 overflow-y-auto whitespace-pre-wrap">
-                      <MixedAcademicText text={translationProgress.streamingPreviewZh} />
-                    </div>
-                  </div>
-                )}
-              </div>
-              {!isTranslatingFull && onResumeIncompleteTranslation && (
-                <button
-                  type="button"
-                  onClick={onResumeIncompleteTranslation}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>从第 {doneCount + 1} 节继续断点续译</span>
-                </button>
-              )}
-            </div>
-          );
-        })()}
-
-      {paperDoc.generationMeta?.degraded && (
-        <div className="space-y-2.5">
-          <DiagnosticAlert
-            variant="degraded"
-            title="本文档存在部分章节降级翻译或保留原文（Gemini 未全量完成）"
-            message={
-              paperDoc.chunkStatusSummary
-                ? `${paperDoc.generationMeta.reason || '部分章节未能完成实时翻译'}（已完成 ${paperDoc.chunkStatusSummary.geminiChunks} / ${paperDoc.chunkStatusSummary.totalChunks} 节，降级 ${paperDoc.chunkStatusSummary.degradedChunks + paperDoc.chunkStatusSummary.failedChunks} 节）`
-                : paperDoc.generationMeta.reason || '部分章节已降级保留真实英文原文，可点击右侧重试。'
-            }
-            meta={paperDoc.generationMeta}
-            retryLabel="重试全部降级章节"
-            isRetrying={retryingChunkIndices.length > 0}
-            onRetry={onRetryDegradedSections ? () => onRetryDegradedSections() : undefined}
-          />
-          {(() => {
-            const degradedSecs = (paperDoc.sections || [])
-              .map((s, idx) => ({ sec: s, idx }))
-              .filter(({ sec }) => Boolean(sec.generationMeta?.degraded));
-            if (degradedSecs.length === 0) return null;
-            return (
-              <div className="px-3.5 py-2 bg-amber-50/50 border border-amber-200 rounded-md flex flex-wrap items-center gap-2 text-xs text-amber-950">
-                <span className="font-semibold">快速定位降级章节 ({degradedSecs.length})：</span>
-                {degradedSecs.map(({ sec, idx }) => (
-                  <button
-                    key={`jump-deg-${sec.sectionNumber}-${idx}`}
-                    type="button"
-                    onClick={() => {
-                      const el = window.document.getElementById(`manuscript-section-${idx}`);
-                      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                    }}
-                    className="px-2 py-0.5 bg-white hover:bg-amber-100 border border-amber-300 rounded font-mono-tabular font-medium transition-colors cursor-pointer"
-                  >
-                    §{sec.sectionNumber}
-                  </button>
-                ))}
-              </div>
-            );
-          })()}
-        </div>
-      )}
+      <TranslationStatusBanners
+        paperDoc={paperDoc}
+        isTranslatingFull={isTranslatingFull}
+        inProgressTranslation={inProgressTranslation}
+        translationProgress={translationProgress}
+        retryingChunkIndices={retryingChunkIndices}
+        onResumeIncompleteTranslation={onResumeIncompleteTranslation}
+        onRetryDegradedSections={onRetryDegradedSections}
+      />
 
       {/* Main Resizable Two-Column Reading & Companion Mentor Layout */}
       <div
