@@ -5,12 +5,12 @@ import {
   exportAcademicBibtex,
   exportAcademicLatex,
   extractArxivOrDoiFields,
-} from './academicExport.ts';
+} from '../src/utils/academicExport.ts';
 import type {
   KnowledgeNode,
   PaperPreAnalysis,
   TranslatedPaperDocument,
-} from '../types/physics.ts';
+} from '../src/types/physics.ts';
 
 test('escapeLatexPreservingMath escapes prose special chars while preserving inline and display math', () => {
   const input =

@@ -4,7 +4,7 @@ import katex from 'katex';
 import {
   normalizeAcademicMathDelimiters,
   sanitizeLatexFormula,
-} from './latexSanitizer.ts';
+} from '../src/utils/latexSanitizer.ts';
 
 test('sanitizeLatexFormula repairs bare Greek Dirac kets, unbalanced \\left/\\right, and unclosed braces', () => {
   assert.equal(sanitizeLatexFormula('| Psi\\rangle'), '| \\Psi\\rangle');

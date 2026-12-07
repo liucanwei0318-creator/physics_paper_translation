@@ -318,10 +318,28 @@ export const TranslationDocumentView: React.FC<TranslationDocumentViewProps> = (
     return () => observer.disconnect();
   }, [flatLocations, selectedTextSnippet]);
 
+  const extractCleanSelectionWithLatex = (range: Range): string => {
+    const fragment = range.cloneContents();
+    const container = window.document.createElement('div');
+    container.appendChild(fragment);
+
+    container.querySelectorAll('[data-latex]').forEach((el) => {
+      const rawLatex = el.getAttribute('data-latex');
+      if (rawLatex) {
+        el.replaceWith(window.document.createTextNode(` ${rawLatex} `));
+      }
+    });
+
+    return (container.textContent || '')
+      .replace(/[ \t\r\n]+/g, ' ')
+      .trim();
+  };
+
   const handleManuscriptMouseUp = () => {
     const sel = window.getSelection();
-    if (!sel || sel.isCollapsed) return;
-    const text = sel.toString().trim();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) return;
+    const rawText = extractCleanSelectionWithLatex(sel.getRangeAt(0));
+    const text = rawText.length >= 2 ? rawText : sel.toString().trim();
     if (text.length < 2) return;
 
     let node: Node | null = sel.anchorNode;

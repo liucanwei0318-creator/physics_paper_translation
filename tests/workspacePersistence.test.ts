@@ -11,12 +11,12 @@ import {
   upsertPaperChatTurns,
   filterChatTurnsByParagraph,
   countUserQuestionsByParagraph,
-} from './workspacePersistence.ts';
+} from '../src/utils/workspacePersistence.ts';
 import type {
   PaperChatTurn,
   PersistedWorkspaceState,
   TranslatedPaperDocument,
-} from '../types/physics.ts';
+} from '../src/types/physics.ts';
 
 function createMemoryStorage(): StorageAdapter {
   const store = new Map<string, string>();
@@ -224,7 +224,7 @@ test('filterChatTurnsByParagraph and countUserQuestionsByParagraph isolate parag
 });
 
 test('splitAcademicParagraphIntoSentences splits Chinese and English sentences while keeping LaTeX math intact', async () => {
-  const { splitAcademicParagraphIntoSentences } = await import('./workspacePersistence.ts');
+  const { splitAcademicParagraphIntoSentences } = await import('../src/utils/workspacePersistence.ts');
 
   const zhParagraph =
     '考虑体时空作用量 $S_{\\text{bulk}} = \\int d^{d+1}x \\sqrt{-g} (R - 2\\Lambda)$。边界抵消项用于消除紫外发散；参见公式 $$\\delta S = \\frac{1}{2} \\int d^dx \\sqrt{-\\gamma} T_{ij} \\delta \\gamma^{ij}$$。因此全息重整化流保持有限！';
@@ -257,7 +257,7 @@ test('splitAcademicParagraphIntoSentences splits Chinese and English sentences w
 });
 
 test('upsertArchivedPaper, removeArchivedPaper, and normalizePersistedWorkspaceState manage multi-paper archive and sanitize missing arrays', async () => {
-  const { upsertArchivedPaper, removeArchivedPaper } = await import('./workspacePersistence.ts');
+  const { upsertArchivedPaper, removeArchivedPaper } = await import('../src/utils/workspacePersistence.ts');
 
   const corruptedDoc = {
     ...samplePaper,
@@ -365,9 +365,9 @@ test('upsertArchivedPaper, removeArchivedPaper, and normalizePersistedWorkspaceS
 
 test('archived degraded papers report accurate non-degraded section counts, drop placeholder "无" paragraphs, and deduplicate textbooks', async () => {
   const { computeDocumentSectionCounts, deduplicateReadingMaterials } = await import(
-    './workspacePersistence.ts'
+    '../src/utils/workspacePersistence.ts'
   );
-  const { normalizeTranslatedSection } = await import('./paperChunker.ts');
+  const { normalizeTranslatedSection } = await import('../src/utils/paperChunker.ts');
 
   const cleanedSection = normalizeTranslatedSection(
     {

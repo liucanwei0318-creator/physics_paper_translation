@@ -24,7 +24,10 @@ export default defineConfig(() => {
             if (id.includes('node_modules/react') || id.includes('node_modules/react-dom')) {
               return 'vendor-react';
             }
-            if (id.includes('/src/utils/scopeParser')) {
+            if (
+              id.includes('/src/utils/scopeParser') ||
+              id.includes('/src/data/textbookCatalog')
+            ) {
               return 'utils-scope-parser';
             }
           },

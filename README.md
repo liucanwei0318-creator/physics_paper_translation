@@ -26,26 +26,59 @@
 
 ## 运行环境要求与快速开始
 
-- **Node.js**：`>= 22.18.0`
-- **环境变量**：在项目根目录创建 `.env`（参考 `.env.example`，切勿提交真实密钥至版本库），或在启动后通过右上角模型设置面板填入个人 API Key：
+- **Node.js**：`>= 22.18.0`（直接运行 TypeScript 后端与 `node --test`）
+- **环境变量**：复制 `.env.example` 为 `.env`（切勿提交真实密钥至版本库），或在启动后通过右上角模型设置面板填入个人 API Key：
   ```bash
   GEMINI_API_KEY="your_gemini_api_key"
   PORT=3000
+  # 可选：若配置，则清理/重置服务端用量台账需携带 x-admin-token 请求头
+  ADMIN_API_TOKEN=""
   ```
 
 ```bash
 # 1. 安装依赖
 npm install
 
-# 2. 运行单元测试套件
+# 2. 本地热更新开发模式 (API + Vite HMR)
+npm run dev
+
+# 3. 运行单元测试套件
 npm test
 
-# 3. TypeScript 严格类型检查
+# 4. TypeScript 严格类型检查
 npm run lint
 
-# 4. 构建生产环境分包产物
+# 5. 构建生产环境分包产物
 npm run build
 
-# 5. 启动生产服务 (默认监听 3000 端口)
+# 6. 启动生产服务 (默认监听 3000 端口)
 npm start
+```
+
+---
+
+## 目录结构说明
+
+```text
+physics_paper_translation/
+├── server.ts                         # Express 应用入口、静态资源托管与优雅退出
+├── server/
+│   ├── academicApis.ts               # arXiv / ar5iv / CrossRef / OpenAlex / OpenLibrary 确定性检索
+│   ├── geminiClient.ts               # Gemini 调度、模型智能级联容错与服务端配额台账
+│   ├── prompts.ts                    # K1–K4 诊断、深度翻译与公式推导提示词模板
+│   └── routes/                       # 分模块 API 路由 (health, knowledge, paper, quota)
+├── src/
+│   ├── App.tsx                       # 主工作台状态编排与四阶段导航
+│   ├── components/
+│   │   ├── knowledge/                # 阶段一子视图：KnowledgeReportCard, AddedMaterialCard, KnowledgeNodeMatrix
+│   │   ├── quota/                    # 设置中心子视图：OfficialQuotaMatrixSection, TokenUsageAuditSection
+│   │   ├── translation/              # 阶段三子视图：AnnotationCard, CompanionChatPanel
+│   │   └── *.tsx                     # 四阶段工作台、KaTeX 渲染与多格式导出/历史档案弹窗
+│   ├── data/
+│   │   ├── geminiModelProfiles.ts    # Gemini 五档模型档案与官方 Free/Tier 1 配额表
+│   │   └── textbookCatalog.ts        # 经典物理教材标准目录库 (Landau, Peskin, Sakurai 等)
+│   ├── hooks/                        # useChunkedTranslation, useModalEscape
+│   ├── types/                        # 前后端共享领域类型定义 (physics.ts)
+│   └── utils/                        # 分块翻译、范围解析、配额追踪、IndexedDB 归档与导出工具
+└── tests/                            # Node 原生单元测试套件 (node --test tests/*.test.ts)
 ```

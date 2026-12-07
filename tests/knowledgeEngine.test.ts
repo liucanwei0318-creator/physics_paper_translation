@@ -4,16 +4,16 @@ import {
   shouldDisplayAnnotation,
   applyDynamicKnowledgeFeedback,
   computeKnowledgeMetrics,
-} from './knowledgeEngine.ts';
+} from '../src/utils/knowledgeEngine.ts';
 import {
   parseReadScopeExpression,
   analyzeMaterialScopeDeterministically,
-} from './scopeParser.ts';
+} from '../src/utils/scopeParser.ts';
 import type {
   KnowledgeNode,
   PrecisionAnnotation,
   ReadingMaterial,
-} from '../types/physics.ts';
+} from '../src/types/physics.ts';
 
 const sampleNodes: KnowledgeNode[] = [
   {

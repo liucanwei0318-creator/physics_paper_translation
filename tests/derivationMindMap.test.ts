@@ -6,8 +6,8 @@ import {
   buildDeterministicDerivationMindMap,
   normalizeDerivationMindMapTree,
   countMindMapNodes,
-} from './derivationMindMap.ts';
-import type { TranslatedParagraph } from '../types/physics.ts';
+} from '../src/utils/derivationMindMap.ts';
+import type { TranslatedParagraph } from '../src/types/physics.ts';
 
 const complexParagraph: TranslatedParagraph = {
   id: 'p-1-2',
@@ -176,4 +176,22 @@ test('normalizeDerivationMindMapTree validates Gemini JSON and falls back cleanl
   assert.equal(normalized.generatedBy, 'gemini');
   assert.equal(normalized.root.children?.[0]?.children?.[0]?.sourceTag, '补充推导');
   assert.equal(countMindMapNodes(normalized.root).maxDepth, 3);
+});
+
+test('buildDeterministicDerivationMindMap strips degraded fallback prefix from step-1 explanationZh', () => {
+  const degradedPara: TranslatedParagraph = {
+    id: 'p-degraded',
+    paragraphIndex: 1,
+    statementType: '正文论述',
+    originalEnExcerpt: 'We investigate the propagator \\(G(x-y)\\) under canonical quantization.',
+    translatedZhText:
+      '【实时翻译已降级，暂保留英文原文供核对｜原因：未配置有效 Gemini API Key】\n\nWe investigate the propagator \\(G(x-y)\\) under canonical quantization.',
+    annotations: [],
+  };
+  const tree = buildDeterministicDerivationMindMap(degradedPara, 'I', '引言');
+  const step1 = tree.root.children?.[1]?.children?.[0];
+  assert.ok(step1, 'step-1 node should exist');
+  assert.equal(step1.id, 'p-degraded-step-1');
+  assert.ok(!step1.explanationZh.includes('实时翻译已降级'));
+  assert.ok(step1.explanationZh.includes('We investigate the propagator'));
 });

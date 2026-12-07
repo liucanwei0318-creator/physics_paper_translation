@@ -172,19 +172,6 @@ export async function generateWithCascadeDetailed(
   const ai = getGenAIClient(customApiKey);
   if (!ai) {
     const latencyMs = Math.max(1, Date.now() - callStartMs);
-    recordSharedLedger({
-      id: `srv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      timestamp: new Date().toISOString(),
-      endpoint,
-      stageLabelZh: inferStageLabelZhFromEndpoint(endpoint),
-      requestedModel,
-      actualModel: 'deterministic_fallback',
-      promptTokens: estimatedPromptTokens,
-      completionTokens: 0,
-      totalTokens: estimatedPromptTokens,
-      latencyMs,
-      degraded: true,
-    });
     return {
       text: null,
       meta: buildDegradedMeta(

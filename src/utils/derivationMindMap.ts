@@ -187,6 +187,9 @@ export function buildDeterministicDerivationMindMap(
       });
     }
   } else {
+    const cleanStepText = (para.translatedZhText || '')
+      .replace(/^【实时翻译已降级[\s\S]*?】\s*/u, '')
+      .trim() || (para.originalEnExcerpt || '').trim();
     transformChildren.push({
       id: `${para.id}-step-1`,
       title: '算符/泛函展开与变量代换',
@@ -194,9 +197,9 @@ export function buildDeterministicDerivationMindMap(
       sourceTag: '原文推导',
       formulaLatex: para.equations?.[0]?.latex || targetLatex || undefined,
       explanationZh:
-        para.translatedZhText.length > 140
-          ? `${para.translatedZhText.slice(0, 140)}...`
-          : para.translatedZhText,
+        cleanStepText.length > 140
+          ? `${cleanStepText.slice(0, 140)}...`
+          : cleanStepText,
     });
     if (level >= 2) {
       transformChildren.push({

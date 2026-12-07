@@ -1,6 +1,7 @@
 import React from 'react';
 import { RefreshCw } from 'lucide-react';
 import type { GenerationMeta } from '../types/physics';
+import { MixedAcademicText } from './LatexRenderer';
 
 interface DiagnosticAlertProps {
   variant?: 'degraded' | 'error';
@@ -50,7 +51,9 @@ export const DiagnosticAlert: React.FC<DiagnosticAlertProps> = ({
             </span>
           )}
         </div>
-        <div className="leading-relaxed opacity-90">{message}</div>
+        <div className="leading-relaxed opacity-90">
+          <MixedAcademicText text={message} />
+        </div>
       </div>
 
       {onRetry && (

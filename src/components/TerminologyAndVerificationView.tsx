@@ -185,6 +185,7 @@ export const TerminologyAndVerificationView: React.FC<TerminologyAndVerification
   };
 
   const runDoiVerification = async (queryText: string) => {
+    if (isVerifyingDoi) return;
     const clean = queryText.trim();
     if (!clean) {
       setDoiError(null);
@@ -558,52 +559,67 @@ export const TerminologyAndVerificationView: React.FC<TerminologyAndVerification
             <h2 className="text-base font-semibold text-slate-900">
               专业术语首次出现规范与全文统一对照表
             </h2>
-            <span className="text-xs font-mono-tabular text-emerald-700 font-medium">
-              ✓ 已执行「中文术语（English Term）」首次出现规范并自动去重
-            </span>
+            {deduplicatedTerms.length > 0 ? (
+              <span className="text-xs font-mono-tabular text-emerald-700 font-medium">
+                ✓ 已执行「中文术语（English Term）」首次出现规范并自动去重
+              </span>
+            ) : (
+              <span className="text-xs font-mono-tabular text-slate-500 font-medium">
+                ○ 待提取物理术语
+              </span>
+            )}
           </div>
 
-          <div className="divide-y divide-slate-200 border border-slate-200 rounded-md">
-            {deduplicatedTerms.map((term, idx) => {
-              const matchedCloud = allCloudItems.find(
-                (c) =>
-                  c.termZh === term.termZh ||
-                  c.termEn.toLowerCase() === (term.termEn || '').toLowerCase()
-              );
+          {deduplicatedTerms.length === 0 ? (
+            <div
+              data-testid="empty-terminology-table"
+              className="p-4 bg-slate-50 border border-slate-200 rounded-md text-xs text-slate-600 leading-relaxed"
+            >
+              暂无已提取的专业术语对照表。请先在「2. 论文预分析与缺口诊断」导入论文并点击「确认缺口诊断并开始全文精准翻译」，系统将自动提取「中文术语（English Term）」首次出现规范并在此去重呈现。
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-200 border border-slate-200 rounded-md">
+              {deduplicatedTerms.map((term, idx) => {
+                const matchedCloud = allCloudItems.find(
+                  (c) =>
+                    c.termZh === term.termZh ||
+                    c.termEn.toLowerCase() === (term.termEn || '').toLowerCase()
+                );
 
-              return (
-                <div key={idx} className="p-4 space-y-1.5">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
-                    <div className="text-sm font-bold text-slate-900">
-                      {term.termZh}（<span className="font-mono-tabular font-normal">{term.termEn}</span>）
+                return (
+                  <div key={idx} className="p-4 space-y-1.5">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                      <div className="text-sm font-bold text-slate-900">
+                        {term.termZh}（<span className="font-mono-tabular font-normal">{term.termEn}</span>）
+                      </div>
+                      <div className="text-xs font-mono-tabular text-slate-500 flex flex-wrap items-center gap-1.5">
+                        <span>首次出现：{term.firstAppearanceSection}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>分类：{term.category}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-semibold text-slate-900">{term.knowledgeLevel}</span>
+                        {matchedCloud && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <button
+                              type="button"
+                              onClick={() => handleSelectCloudTerm(matchedCloud, true)}
+                              className="text-blue-600 hover:underline font-medium cursor-pointer whitespace-nowrap"
+                            >
+                              检索 arXiv 关联论文
+                            </button>
+                          </>
+                        )}
+                      </div>
                     </div>
-                    <div className="text-xs font-mono-tabular text-slate-500 flex flex-wrap items-center gap-1.5">
-                      <span>首次出现：{term.firstAppearanceSection}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>分类：{term.category}</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-semibold text-slate-900">{term.knowledgeLevel}</span>
-                      {matchedCloud && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <button
-                            type="button"
-                            onClick={() => handleSelectCloudTerm(matchedCloud, true)}
-                            className="text-blue-600 hover:underline font-medium cursor-pointer whitespace-nowrap"
-                          >
-                            检索 arXiv 关联论文
-                          </button>
-                        </>
-                      )}
-                    </div>
+                    <p className="text-xs text-slate-600 leading-relaxed">
+                      <MixedAcademicText text={term.definitionSummary} />
+                    </p>
                   </div>
-                  <p className="text-xs text-slate-600 leading-relaxed">
-                    <MixedAcademicText text={term.definitionSummary} />
-                  </p>
-                </div>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
+          )}
         </section>
 
         {/* Right 5 Cols: Literature & DOI Verification + Dynamic Knowledge Adjustment Audit Log */}
@@ -692,41 +708,50 @@ export const TerminologyAndVerificationView: React.FC<TerminologyAndVerification
               </div>
             )}
 
-            <div className="divide-y divide-slate-200 border border-slate-200 rounded-md">
-              {(document.citations || []).map((cit, idx) => (
-                <div key={idx} className="p-3.5 space-y-1 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono-tabular font-semibold text-slate-900">
-                      {cit.citeKey} · {cit.authorsAndYear}
-                    </span>
-                    <span className="font-mono-tabular text-emerald-700 font-medium whitespace-nowrap shrink-0">
-                      ● {cit.status}
-                    </span>
+            {(document.citations || []).length === 0 ? (
+              <div
+                data-testid="empty-citations-list"
+                className="p-4 bg-slate-50 border border-slate-200 rounded-md text-xs text-slate-600 leading-relaxed"
+              >
+                当前文稿尚未自动识别出可追溯引文条目。您仍可在上方输入框直接输入任意 DOI（如 <code className="font-mono">10.1103/PhysRevLett.96.181602</code>）、arXiv 编号或英文文献标题发起实时核验。
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-200 border border-slate-200 rounded-md">
+                {(document.citations || []).map((cit, idx) => (
+                  <div key={idx} className="p-3.5 space-y-1 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono-tabular font-semibold text-slate-900">
+                        {cit.citeKey} · {cit.authorsAndYear}
+                      </span>
+                      <span className="font-mono-tabular text-emerald-700 font-medium whitespace-nowrap shrink-0">
+                        ● {cit.status}
+                      </span>
+                    </div>
+                    <div className="font-medium text-slate-800">{cit.title}</div>
+                    <div className="text-slate-600">
+                      <MixedAcademicText text={cit.verificationNote} />
+                    </div>
+                    <div className="flex items-center justify-between pt-1 text-slate-500 font-mono-tabular">
+                      <span>ID: {cit.doiOrArxiv}</span>
+                      {(() => {
+                        const safeCitUrl = sanitizeExternalUrl(cit.url);
+                        return safeCitUrl ? (
+                          <a
+                            href={safeCitUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-blue-600 hover:underline"
+                          >
+                            <span>DOI / arXiv 源</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        ) : null;
+                      })()}
+                    </div>
                   </div>
-                  <div className="font-medium text-slate-800">{cit.title}</div>
-                  <div className="text-slate-600">
-                    <MixedAcademicText text={cit.verificationNote} />
-                  </div>
-                  <div className="flex items-center justify-between pt-1 text-slate-500 font-mono-tabular">
-                    <span>ID: {cit.doiOrArxiv}</span>
-                    {(() => {
-                      const safeCitUrl = sanitizeExternalUrl(cit.url);
-                      return safeCitUrl ? (
-                        <a
-                          href={safeCitUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 text-blue-600 hover:underline"
-                        >
-                          <span>DOI / arXiv 源</span>
-                          <ExternalLink className="w-3 h-3" />
-                        </a>
-                      ) : null;
-                    })()}
-                  </div>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
           </section>
 
           {/* Dynamic Knowledge Adjustment Log */}

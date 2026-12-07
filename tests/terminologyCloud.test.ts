@@ -6,13 +6,13 @@ import {
   deduplicateTerminologyEntries,
   filterTerminologyCloudItems,
   isNonPhysicsAdministrativeTerm,
-} from './terminologyCloud.ts';
+} from '../src/utils/terminologyCloud.ts';
 import {
   normalizeArxivIdentifier,
   parseArxivAtomXml,
   extractStructuredTextFromAr5ivHtml,
-} from './arxivParser.ts';
-import type { KnowledgeNode, TranslatedPaperDocument } from '../types/physics.ts';
+} from '../src/utils/arxivParser.ts';
+import type { KnowledgeNode, TranslatedPaperDocument } from '../src/types/physics.ts';
 
 const samplePaper: TranslatedPaperDocument = {
   paperId: 'paper-rg-01',

@@ -8,7 +8,7 @@ import {
   cleanAndParseJson,
   normalizePreferredGeminiModel,
   normalizeModelRoutingMode,
-} from './geminiDiagnostics.ts';
+} from '../src/utils/geminiDiagnostics.ts';
 import {
   computeQuotaSummary,
   extractGenerationMetaFromApiPayload,
@@ -19,7 +19,7 @@ import {
   mapWorkspaceTabToTaskType,
   computeModelRecommendation,
   shouldRecordGeminiUsage,
-} from './quotaTracker.ts';
+} from '../src/utils/quotaTracker.ts';
 
 test('supported Gemini text models exclude deprecated 2.0-flash and include Hydrogen, Neon, Carbon, Argon, and Flash-Lite', () => {
   assert.ok(!SUPPORTED_GEMINI_TEXT_MODELS.includes('gemini-2.0-flash' as never));
@@ -470,6 +470,35 @@ test('computeModelRecommendation adapts to task type and suggests Flash-Lite whe
     (q) => q.model === 'gemini-4-hydrogen'
   )!;
   assert.equal(hydrogenQuota.todayRequests, 0);
+
+  // 6. deterministic_fallback entries (e.g. MISSING_KEY) never inflate official RPD or trigger cascade-fallback warnings
+  const fallbackOnlyEntries = [
+    {
+      id: 'det-1',
+      timestamp: nowIso,
+      endpoint: '/api/translate-chunk',
+      stageLabelZh: '分节深度翻译与批注',
+      requestedModel: 'gemini-4-hydrogen' as const,
+      actualModel: 'deterministic_fallback',
+      promptTokens: 200,
+      completionTokens: 0,
+      totalTokens: 200,
+      latencyMs: 5,
+      degraded: true,
+    },
+  ];
+  const fallbackQuotas = computeOfficialModelQuotas(fallbackOnlyEntries, 'free', nowMs);
+  const hydrogenAfterFallback = fallbackQuotas.find((q) => q.model === 'gemini-4-hydrogen')!;
+  assert.equal(hydrogenAfterFallback.todayRequests, 0);
+  const recAfterDetFallback = computeModelRecommendation({
+    taskType: 'full_translation',
+    currentPreferredModel: 'gemini-4-hydrogen',
+    summary: ampleSummary,
+    officialQuotas: fallbackQuotas,
+    entries: fallbackOnlyEntries,
+  });
+  assert.equal(recAfterDetFallback.budgetStatus, 'ample');
+  assert.equal(recAfterDetFallback.shouldPromptSwitch, false);
 });
 
 

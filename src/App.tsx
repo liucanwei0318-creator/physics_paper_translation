@@ -72,6 +72,7 @@ import { PreAnalysisStageView } from './components/PreAnalysisStageView';
 import { TranslationDocumentView } from './components/TranslationDocumentView';
 import { TerminologyAndVerificationView } from './components/TerminologyAndVerificationView';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { MixedAcademicText } from './components/LatexRenderer';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function lazyWithRetry<T extends React.ComponentType<any>>(
@@ -880,7 +881,12 @@ export default function App() {
             className="bg-slate-900 text-white px-6 py-2.5 text-xs border-b border-slate-800"
           >
             <div className="max-w-[1380px] mx-auto flex items-center justify-between gap-4">
-              <span>{toastBanner}</span>
+              <span className="min-w-0">
+                <MixedAcademicText
+                  text={toastBanner}
+                  className="[&_code]:bg-slate-800 [&_code]:text-amber-200 [&_code]:px-1.5 [&_code]:py-0.5"
+                />
+              </span>
               <button
                 type="button"
                 onClick={() => setToastBanner(null)}
@@ -1188,6 +1194,7 @@ export default function App() {
               onApiKeyChanged={() => {
                 void refreshHealthStatus();
               }}
+              hasEffectiveServerOrCustomKey={hasEffectiveGeminiKey}
             />
           </Suspense>
         )}

@@ -279,12 +279,14 @@ export const PaperHistoryModal: React.FC<PaperHistoryModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="px-6 py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-between text-xs text-slate-500 rounded-b-lg">
-          <span>最多自动保留最近精读的 15 篇理论物理论文档案</span>
+        <div className="px-4 sm:px-6 py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-3 text-xs text-slate-500 rounded-b-lg">
+          <span className="min-w-0 leading-relaxed">
+            最多自动保留最近精读的 15 篇理论物理论文档案
+          </span>
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-1.5 bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 font-medium rounded-md transition-colors cursor-pointer"
+            className="px-4 py-1.5 bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             关闭窗口
           </button>

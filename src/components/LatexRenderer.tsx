@@ -57,6 +57,7 @@ export const LatexBlock: React.FC<LatexBlockProps> = ({
   if (displayMode) {
     return (
       <div
+        data-latex={`$$${latex}$$`}
         className={`my-4 py-3 px-4 bg-slate-50/90 border border-slate-200/80 rounded-md flex items-center justify-between gap-3 ${className}`}
       >
         {html !== null ? (
@@ -80,7 +81,10 @@ export const LatexBlock: React.FC<LatexBlockProps> = ({
 
   if (html === null) {
     return (
-      <code className={`font-mono text-[0.92em] text-slate-800 ${className}`}>
+      <code
+        data-latex={`$${latex}$`}
+        className={`font-mono text-[0.92em] text-slate-800 ${className}`}
+      >
         {sanitizeLatexFormula(latex)}
       </code>
     );
@@ -88,6 +92,7 @@ export const LatexBlock: React.FC<LatexBlockProps> = ({
 
   return (
     <span
+      data-latex={`$${latex}$`}
       className={className}
       dangerouslySetInnerHTML={{ __html: html }}
     />

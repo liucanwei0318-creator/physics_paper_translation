@@ -5,7 +5,7 @@ import {
   validateStrictArxivId,
   validateOpenLibraryEditionKey,
   validateOpenLibraryPath,
-} from './urlSafety.ts';
+} from '../src/utils/urlSafety.ts';
 
 test('sanitizeExternalUrl allows valid http and https URLs', () => {
   assert.equal(

@@ -102,6 +102,7 @@ export const PreAnalysisStageView: React.FC<PreAnalysisStageViewProps> = ({
   const [showOriginalPdfPreview, setShowOriginalPdfPreview] = useState(false);
 
   const runArxivFetch = async () => {
+    if (isFetchingArxiv) return;
     const cleanInput = arxivSearchInput.trim();
     if (!cleanInput) {
       setArxivError('请输入 arXiv 编号（如 hep-th/0603001、2301.00001）、arXiv 链接或英文论文标题。');
@@ -282,6 +283,7 @@ export const PreAnalysisStageView: React.FC<PreAnalysisStageViewProps> = ({
   };
 
   const executePreAnalysis = async () => {
+    if (isRunningPreAnalysis) return;
     if (!paperRawText.trim()) {
       setPreAnalysisError('请先上传本地 PDF / .tex / .txt 论文文件、通过 arXiv 检索拉取论文，或在文本框中粘贴待翻译的英文理论物理论文内容。');
       return;
@@ -799,10 +801,17 @@ export const PreAnalysisStageView: React.FC<PreAnalysisStageViewProps> = ({
                         <span>预计精选深度批注：{sec.plannedAnnotationCount} 条</span>
                       </div>
                       <h4 className="text-base font-bold text-slate-900 mt-0.5">
-                        <MixedAcademicText text={sec.sectionTitleZh} />{' '}
-                        <span className="text-xs font-normal text-slate-500">
-                          (<MixedAcademicText text={sec.sectionTitleEn} />)
-                        </span>
+                        <MixedAcademicText text={sec.sectionTitleZh} />
+                        {sec.sectionTitleEn &&
+                          sec.sectionTitleEn.trim().toLowerCase() !==
+                            (sec.sectionTitleZh || '').trim().toLowerCase() && (
+                            <>
+                              {' '}
+                              <span className="text-xs font-normal text-slate-500">
+                                (<MixedAcademicText text={sec.sectionTitleEn} />)
+                              </span>
+                            </>
+                          )}
                       </h4>
                     </div>
                   </div>
