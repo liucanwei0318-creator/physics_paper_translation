@@ -307,7 +307,7 @@ export const PreAnalysisStageView: React.FC<PreAnalysisStageViewProps> = ({
         signal: controller.signal,
         body: JSON.stringify({
           mode: 'pre_analyze',
-          titleEn: paperTitleEn.trim() || 'Theoretical Physics Paper',
+          titleEn: paperTitleEn.trim(),
           authors: paperAuthors.trim(),
           arxivIdOrDoi: paperArxivId.trim(),
           rawEnglishText: paperRawText.trim(),
@@ -353,15 +353,15 @@ export const PreAnalysisStageView: React.FC<PreAnalysisStageViewProps> = ({
   };
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-6 sm:space-y-8 min-w-0 overflow-x-hidden">
       {/* Stage 2 Header */}
-      <section className="bg-white border border-slate-200 rounded-lg p-6">
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-6">
-          <div className="space-y-2 max-w-3xl">
-            <div className="text-xs font-mono-tabular text-slate-500">
+      <section className="bg-white border border-slate-200 rounded-lg p-4 sm:p-6">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 sm:gap-6">
+          <div className="space-y-2 max-w-3xl min-w-0">
+            <div className="text-xs font-mono-tabular text-slate-500 break-words">
               工作流程第三、四步 · 导入待译英文理论物理论文（支持 PDF / arXiv / LaTeX）并对照个人知识模型执行预分析
             </div>
-            <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+            <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 break-words">
               待译论文导入（支持 PDF 全文解析）与逐章知识缺口预分析
             </h1>
             <p className="text-sm text-slate-600 leading-relaxed">
@@ -370,12 +370,12 @@ export const PreAnalysisStageView: React.FC<PreAnalysisStageViewProps> = ({
           </div>
 
           {currentPreAnalysis && (
-            <div className="shrink-0">
+            <div className="w-full lg:w-auto shrink-0">
               <button
                 type="button"
                 onClick={onConfirmAndTranslate}
                 disabled={isTranslatingFull}
-                className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="w-full lg:w-auto inline-flex items-center justify-center gap-2 px-4 sm:px-5 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs sm:text-sm font-medium rounded-md transition-colors whitespace-normal sm:whitespace-nowrap text-center cursor-pointer"
               >
                 {isTranslatingFull ? (
                   <>
@@ -418,10 +418,10 @@ export const PreAnalysisStageView: React.FC<PreAnalysisStageViewProps> = ({
       </section>
 
       {/* Paper Import & Input Workbench */}
-      <section className="bg-white border border-slate-200 rounded-lg p-6 space-y-6">
+      <section className="bg-white border border-slate-200 rounded-lg p-4 sm:p-6 space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-200">
-          <div>
-            <h2 className="text-base font-semibold text-slate-900">
+          <div className="min-w-0">
+            <h2 className="text-base font-semibold text-slate-900 break-words">
               提供待翻译的英文理论物理论文（支持直接导入 PDF 论文文件）
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
@@ -429,14 +429,14 @@ export const PreAnalysisStageView: React.FC<PreAnalysisStageViewProps> = ({
             </p>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2.5 w-full sm:w-auto shrink-0">
             {uploadedPdfObjectUrl && (
               <button
                 type="button"
                 onClick={() => setShowOriginalPdfPreview((prev) => !prev)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-normal sm:whitespace-nowrap text-center"
               >
-                <FileText className="w-3.5 h-3.5 text-blue-600" />
+                <FileText className="w-3.5 h-3.5 text-blue-600 shrink-0" />
                 <span>
                   {showOriginalPdfPreview
                     ? '收起原版 PDF 预览'
@@ -447,7 +447,7 @@ export const PreAnalysisStageView: React.FC<PreAnalysisStageViewProps> = ({
 
             <label
               htmlFor="upload-paper-file"
-              className={`inline-flex items-center gap-1.5 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+              className={`w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-normal sm:whitespace-nowrap text-center ${
                 isParsingPdf ? 'opacity-60 pointer-events-none' : ''
               }`}
             >
@@ -525,12 +525,12 @@ export const PreAnalysisStageView: React.FC<PreAnalysisStageViewProps> = ({
               value={arxivSearchInput}
               onChange={(e) => setArxivSearchInput(e.target.value)}
               placeholder="输入 arXiv 编号（如 hep-th/0603001、hep-th/9711200、2301.00001）或英文标题"
-              className="flex-1 px-3 py-2 text-sm bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
+              className="flex-1 min-w-0 px-3 py-2 text-sm bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
             <button
               type="submit"
               disabled={isFetchingArxiv}
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-medium rounded-md transition-colors whitespace-normal sm:whitespace-nowrap text-center shrink-0 cursor-pointer"
             >
               {isFetchingArxiv ? (
                 <RefreshCw className="w-3.5 h-3.5 animate-spin" />
@@ -662,21 +662,21 @@ export const PreAnalysisStageView: React.FC<PreAnalysisStageViewProps> = ({
                 </button>
               )}
             </div>
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
               {isRunningPreAnalysis && (
                 <button
                   type="button"
                   onClick={handleCancelPreAnalysis}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 text-sm font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 text-sm font-medium rounded-md transition-colors whitespace-normal sm:whitespace-nowrap text-center shrink-0 cursor-pointer"
                 >
-                  <X className="w-4 h-4" />
+                  <X className="w-4 h-4 shrink-0" />
                   <span>取消预分析</span>
                 </button>
               )}
               <button
                 type="submit"
                 disabled={isRunningPreAnalysis}
-                className="inline-flex items-center gap-2 px-5 py-2.5 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-sm font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 sm:px-5 py-2.5 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs sm:text-sm font-medium rounded-md transition-colors whitespace-normal sm:whitespace-nowrap text-center shrink-0 cursor-pointer"
               >
                 {isRunningPreAnalysis ? (
                   <>
@@ -697,7 +697,7 @@ export const PreAnalysisStageView: React.FC<PreAnalysisStageViewProps> = ({
 
       {/* Pre-Analysis Output & Confirmation Gate */}
       {currentPreAnalysis && (
-        <section className="bg-white border border-slate-200 rounded-lg p-6 space-y-6">
+        <section className="bg-white border border-slate-200 rounded-lg p-4 sm:p-6 space-y-6">
           {isPreAnalysisStale && (
             <DiagnosticAlert
               variant="degraded"
@@ -1041,7 +1041,7 @@ export const PreAnalysisStageView: React.FC<PreAnalysisStageViewProps> = ({
               type="button"
               onClick={onConfirmAndTranslate}
               disabled={isTranslatingFull}
-              className="inline-flex items-center justify-center gap-2 px-6 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 sm:px-6 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs sm:text-sm font-medium rounded-md transition-colors whitespace-normal sm:whitespace-nowrap text-center shrink-0 cursor-pointer"
             >
               {isTranslatingFull ? (
                 <>

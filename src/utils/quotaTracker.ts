@@ -900,7 +900,6 @@ export function shouldRecordGeminiUsage(meta: GenerationMeta | null): meta is Ge
 // Browser-side state and fetch interceptor for automatic header injection & usage telemetry capture
 let currentPreferredModel: SelectableGeminiModel = DEFAULT_PREFERRED_GEMINI_MODEL;
 let currentRoutingMode: ModelRoutingMode = DEFAULT_MODEL_ROUTING_MODE;
-let interceptorInstalled = false;
 const usageListeners = new Set<(entries: GeminiUsageLogEntry[]) => void>();
 
 export function loadCustomGeminiApiKey(): string {
@@ -1079,24 +1078,7 @@ export async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Pr
 }
 
 export function installQuotaFetchInterceptor(): void {
-  if (typeof window === 'undefined' || interceptorInstalled) return;
-  interceptorInstalled = true;
-  try {
-    const desc =
-      Object.getOwnPropertyDescriptor(window, 'fetch') ||
-      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(window), 'fetch');
-    if (!desc || desc.writable || typeof desc.set === 'function') {
-      window.fetch = apiFetch;
-    } else if (desc.configurable) {
-      Object.defineProperty(window, 'fetch', {
-        value: apiFetch,
-        writable: true,
-        configurable: true,
-      });
-    }
-  } catch {
-    // In sandboxed iframes where window.fetch is non-writable and non-configurable,
-    // all components invoke apiFetch() directly.
-  }
+  // No-op retained for backwards compatibility: all /api/* requests explicitly invoke apiFetch(),
+  // avoiding fragile global window.fetch monkey-patching.
 }
 

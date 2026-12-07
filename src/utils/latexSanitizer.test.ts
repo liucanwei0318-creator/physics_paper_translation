@@ -28,3 +28,16 @@ test('normalizeAcademicMathDelimiters wraps bare LaTeX formulas even when string
     `Unexpected normalized output: ${normalized}`
   );
 });
+
+test('normalizeAcademicMathDelimiters leaves snake_case identifiers, code spans, and URLs intact', () => {
+  const prose =
+    '未检测到有效的 `GEMINI_API_KEY`（或在服务端配置 GEMINI_API_KEY），降级为 deterministic_fallback；参考 [链接](https://arxiv.org/abs/hep_th_01) 与 S_A、g_{\\mu\\nu}。';
+  const normalized = normalizeAcademicMathDelimiters(prose);
+  assert.ok(normalized.includes('`GEMINI_API_KEY`'));
+  assert.ok(normalized.includes('配置 GEMINI_API_KEY）'));
+  assert.ok(normalized.includes('deterministic_fallback'));
+  assert.ok(normalized.includes('[链接](https://arxiv.org/abs/hep_th_01)'));
+  assert.ok(normalized.includes('$S_A$'));
+  assert.ok(normalized.includes('$g_{\\mu\\nu}$'));
+  assert.ok(!normalized.includes('$GEMINI'));
+});

@@ -8,6 +8,7 @@ import type {
 } from '../types/physics';
 import { exportAcademicMarkdown } from '../utils/knowledgeEngine';
 import { exportAcademicBibtex, exportAcademicLatex } from '../utils/academicExport';
+import { useModalEscape } from '../hooks/useModalEscape';
 
 export type AcademicExportFormat = 'markdown' | 'latex' | 'bibtex';
 
@@ -72,6 +73,8 @@ export const AcademicExportModal: React.FC<AcademicExportModalProps> = ({
   const [format, setFormat] = useState<AcademicExportFormat>('markdown');
   const [copiedFormat, setCopiedFormat] = useState<AcademicExportFormat | null>(null);
 
+  useModalEscape(isOpen, onClose);
+
   const exportedContent = useMemo(() => {
     if (!isOpen) return '';
     if (format === 'latex') {
@@ -114,6 +117,9 @@ export const AcademicExportModal: React.FC<AcademicExportModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="export-modal-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
       className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
     >
       <div className="bg-white border border-slate-200 rounded-lg max-w-4xl w-full max-h-[85vh] flex flex-col shadow-lg">

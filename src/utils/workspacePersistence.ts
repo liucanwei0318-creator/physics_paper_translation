@@ -372,17 +372,43 @@ export function loadSavedWorkspace(
   }
 }
 
+export function saveWorkspaceStateDetailed(
+  state: PersistedWorkspaceState,
+  options: { omitArchiveBody?: boolean; storage?: StorageAdapter | null } = {}
+): { ok: boolean; slimmed: boolean; quotaExceeded: boolean } {
+  const storage = options.storage === undefined ? getBrowserStorage() : options.storage;
+  if (!storage) return { ok: false, slimmed: false, quotaExceeded: false };
+
+  const primaryPayload: PersistedWorkspaceState = options.omitArchiveBody
+    ? { ...state, savedPapersArchive: [] }
+    : state;
+
+  try {
+    storage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(primaryPayload));
+    return { ok: true, slimmed: Boolean(options.omitArchiveBody), quotaExceeded: false };
+  } catch {
+    try {
+      const slimmedState: PersistedWorkspaceState = {
+        ...state,
+        savedPapersArchive: [],
+        paperRawText:
+          typeof state.paperRawText === 'string' && state.paperRawText.length > 40000
+            ? state.paperRawText.slice(0, 40000)
+            : state.paperRawText,
+      };
+      storage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(slimmedState));
+      return { ok: true, slimmed: true, quotaExceeded: true };
+    } catch {
+      return { ok: false, slimmed: true, quotaExceeded: true };
+    }
+  }
+}
+
 export function saveWorkspaceState(
   state: PersistedWorkspaceState,
   storage: StorageAdapter | null = getBrowserStorage()
 ): boolean {
-  if (!storage) return false;
-  try {
-    storage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(state));
-    return true;
-  } catch {
-    return false;
-  }
+  return saveWorkspaceStateDetailed(state, { storage }).ok;
 }
 
 export function clearSavedWorkspace(
@@ -433,6 +459,7 @@ export function splitAcademicParagraphIntoSentences(text: string): string[] {
   let current = '';
   let inDisplayMath = false;
   let inInlineMath = false;
+  let bracketNoticeDepth = 0;
 
   for (let i = 0; i < raw.length; i++) {
     const ch = raw[i];
@@ -452,15 +479,41 @@ export function splitAcademicParagraphIntoSentences(text: string): string[] {
       }
     }
 
+    if (!inDisplayMath && !inInlineMath) {
+      if (ch === '【') {
+        bracketNoticeDepth++;
+      } else if (ch === '】' && bracketNoticeDepth > 0) {
+        bracketNoticeDepth--;
+        current += ch;
+        if (bracketNoticeDepth === 0 && (!next || /\s/.test(next))) {
+          const trimmedNotice = current.trim();
+          if (trimmedNotice) sentences.push(trimmedNotice);
+          current = '';
+        }
+        continue;
+      }
+
+      // Split cleanly on blank-line paragraph breaks outside math mode
+      if (ch === '\n' && /\n/.test(next || '')) {
+        const trimmedPara = current.trim();
+        if (trimmedPara) sentences.push(trimmedPara);
+        current = '';
+        while (i + 1 < raw.length && /\s/.test(raw[i + 1])) {
+          i++;
+        }
+        continue;
+      }
+    }
+
     current += ch;
 
-    if (!inDisplayMath && !inInlineMath) {
+    if (!inDisplayMath && !inInlineMath && bracketNoticeDepth === 0) {
       // Chinese sentence-ending punctuation
       if (ch === '。' || ch === '！' || ch === '？' || ch === '；') {
         // Include closing quotes/brackets immediately following punctuation
         while (
           i + 1 < raw.length &&
-          /[”’」』）》\]"']/.test(raw[i + 1])
+          /[”’」』）》】〗\]"']/.test(raw[i + 1])
         ) {
           current += raw[++i];
         }

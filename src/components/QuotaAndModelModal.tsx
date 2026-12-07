@@ -47,6 +47,7 @@ import {
   getAnnotationDetailProfile,
 } from '../utils/annotationSettings';
 import { ModelRecommendationCard } from './ModelRecommendationCard';
+import { useModalEscape } from '../hooks/useModalEscape';
 
 const DETAIL_LEVELS: AnnotationDetailLevel[] = [1, 2, 3, 4, 5];
 
@@ -77,6 +78,7 @@ interface QuotaAndModelModalProps {
   onRegenerateWithNewLevel?: () => Promise<void>;
   usageEntries: GeminiUsageLogEntry[];
   onClearUsageEntries: () => void;
+  onApiKeyChanged?: () => void;
 }
 
 const BUDGET_PRESETS = [
@@ -123,6 +125,7 @@ export const QuotaAndModelModal: React.FC<QuotaAndModelModalProps> = ({
   onRegenerateWithNewLevel,
   usageEntries,
   onClearUsageEntries,
+  onApiKeyChanged,
 }) => {
   const [serverEntries, setServerEntries] = useState<GeminiUsageLogEntry[]>([]);
   const [isLoadingServer, setIsLoadingServer] = useState(false);
@@ -160,6 +163,7 @@ export const QuotaAndModelModal: React.FC<QuotaAndModelModalProps> = ({
     setHasSavedCustomKey(true);
     cachedModelProbeResponse = null;
     setProbeResponse(null);
+    onApiKeyChanged?.();
     setCustomKeyNotice('● 已在本地浏览器保存自定义 API Key，现在可点击「一键检测连通性」验证。');
   };
 
@@ -169,8 +173,11 @@ export const QuotaAndModelModal: React.FC<QuotaAndModelModalProps> = ({
     setHasSavedCustomKey(false);
     cachedModelProbeResponse = null;
     setProbeResponse(null);
+    onApiKeyChanged?.();
     setCustomKeyNotice('已移除本地自定义 API Key，恢复使用服务端默认密钥。');
   };
+
+  useModalEscape(isOpen, onClose);
 
   const handleProbeModelsConnectivity = async () => {
     setIsProbingModels(true);
@@ -294,8 +301,10 @@ export const QuotaAndModelModal: React.FC<QuotaAndModelModalProps> = ({
   const handleResetAll = async () => {
     onClearUsageEntries();
     try {
-      await apiFetch('/api/usage-stats/reset', { method: 'POST' });
-      setServerEntries([]);
+      const resp = await apiFetch('/api/usage-stats/reset', { method: 'POST' });
+      if (resp.ok) {
+        setServerEntries([]);
+      }
     } catch {
       // Ignore
     }
@@ -316,6 +325,9 @@ export const QuotaAndModelModal: React.FC<QuotaAndModelModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="quota-model-modal-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
       className="fixed inset-0 z-50 bg-slate-900/55 flex items-center justify-center p-3 sm:p-5"
     >
       <div className="bg-white border border-slate-200 rounded-lg max-w-4xl w-full max-h-[90vh] flex flex-col shadow-xl">
@@ -466,7 +478,7 @@ export const QuotaAndModelModal: React.FC<QuotaAndModelModalProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="font-semibold text-slate-800 flex items-center gap-1.5">
                   <KeyRound className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-                  <span>自定义 Gemini API Key（可选 BYOK · 仅加密保存在当前浏览器本地）</span>
+                  <span>自定义 Gemini API Key（可选 BYOK · 仅保存在当前浏览器本地存储，不落盘服务端）</span>
                 </div>
                 <span
                   className={`text-[11px] font-mono-tabular font-medium ${

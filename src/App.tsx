@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useRef, Suspense, lazy } from 'react';
+import React, { useState, useEffect, useRef, useCallback, Suspense, lazy } from 'react';
 import {
   ReadingMaterial,
   KnowledgeNode,
@@ -19,9 +19,6 @@ import {
   PersistedWorkspaceState,
   DerivationMindMapTree,
   AnnotationDetailLevel,
-  ChunkTranslationOutcome,
-  TranslationProgressState,
-  PaperSectionChunk,
   InProgressTranslationSnapshot,
   ArchivedPaperEntry,
   SelectableGeminiModel,
@@ -35,18 +32,12 @@ import {
 } from './utils/knowledgeEngine';
 import { rebuildMaterialFromChapterBreakdown } from './utils/scopeParser';
 import {
-  splitPaperIntoSectionChunks,
-  buildFallbackSectionFromChunk,
-  mergeTranslatedSectionChunks,
-  getRecommendedChunkBudget,
   normalizeTranslatedPaperDocument,
   normalizePrecisionAnnotation,
 } from './utils/paperChunker';
-import { deduplicateTerminologyEntries } from './utils/terminologyCloud';
 import {
   DEFAULT_ANNOTATION_DETAIL_LEVEL,
   DEFAULT_MANUSCRIPT_WIDTH_PERCENT,
-  getAnnotationDetailProfile,
 } from './utils/annotationSettings';
 import {
   DEFAULT_PREFERRED_GEMINI_MODEL,
@@ -56,7 +47,6 @@ import {
   GEMINI_MODEL_PROFILES,
   computeOfficialModelQuotas,
   apiFetch,
-  installQuotaFetchInterceptor,
   setActiveGeminiModelConfig,
   loadStoredUsageLedger,
   clearStoredUsageLedger,
@@ -64,14 +54,19 @@ import {
 } from './utils/quotaTracker';
 import {
   loadSavedWorkspace,
-  saveWorkspaceState,
+  saveWorkspaceStateDetailed,
   clearSavedWorkspace,
   upsertPaperChatTurns,
-  upsertArchivedPaper,
   removeArchivedPaper,
-  computeDocumentSectionCounts,
   getMaterialCanonicalKey,
 } from './utils/workspacePersistence';
+import {
+  isIndexedDbAvailable,
+  loadArchivedPapersFromIdb,
+  saveArchivedPapersToIdb,
+  clearArchivedPapersFromIdb,
+} from './utils/archiveIdbStorage';
+import { useChunkedTranslation } from './hooks/useChunkedTranslation';
 import { KnowledgeStageView } from './components/KnowledgeStageView';
 import { PreAnalysisStageView } from './components/PreAnalysisStageView';
 import { TranslationDocumentView } from './components/TranslationDocumentView';
@@ -115,11 +110,10 @@ import {
   FileText,
   History,
   Activity,
+  KeyRound,
 } from 'lucide-react';
 
 export type { PersistedWorkspaceState };
-
-installQuotaFetchInterceptor();
 
 export default function App() {
   const saved = React.useMemo(() => loadSavedWorkspace(), []);
@@ -132,7 +126,7 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
   }, [activeTab]);
 
-  // Stage 1 State: 100% Blank on first visit, persisted to localStorage as user works
+  // Stage 1 State
   const [materials, setMaterials] = useState<ReadingMaterial[]>(saved?.materials ?? []);
   const [knowledgeNodes, setKnowledgeNodes] = useState<KnowledgeNode[]>(
     saved?.knowledgeNodes ?? []
@@ -141,7 +135,7 @@ export default function App() {
   const [isGeneratingReport, setIsGeneratingReport] = useState<boolean>(false);
   const [reportError, setReportError] = useState<string | null>(null);
 
-  // Stage 2 State: Paper Input & Pre-Analysis
+  // Stage 2 State
   const [paperTitleEn, setPaperTitleEn] = useState<string>(saved?.paperTitleEn ?? '');
   const [paperAuthors, setPaperAuthors] = useState<string>(saved?.paperAuthors ?? '');
   const [paperArxivId, setPaperArxivId] = useState<string>(saved?.paperArxivId ?? '');
@@ -153,21 +147,15 @@ export default function App() {
     saved?.isPreAnalysisConfirmed ?? false
   );
 
-  // Stage 3 & 4 State: Full Translated & Annotated Document
+  // Stage 3 & 4 State
   const [currentDocument, setCurrentDocument] = useState<TranslatedPaperDocument | null>(
     saved?.currentDocument ?? null
   );
-  const [isTranslatingFull, setIsTranslatingFull] = useState<boolean>(false);
-  const [translationProgress, setTranslationProgress] =
-    useState<TranslationProgressState | null>(null);
-  const [translationError, setTranslationError] = useState<string | null>(null);
-  const [retryingChunkIndices, setRetryingChunkIndices] = useState<number[]>([]);
 
-  // Stage 6 State: Dynamic Knowledge Feedback History
+  // Stage 6 State
   const [feedbackHistory, setFeedbackHistory] = useState<DynamicFeedbackEvent[]>(
     saved?.feedbackHistory ?? []
   );
-  // Persisted Gemini Companion Chat History & Active Paragraph Map keyed by paperId
   const [paperChatHistory, setPaperChatHistory] = useState<Record<string, PaperChatTurn[]>>(
     saved?.paperChatHistory ?? {}
   );
@@ -200,8 +188,27 @@ export default function App() {
   );
   const [quotaModalOpen, setQuotaModalOpen] = useState<boolean>(false);
 
-  // Sync active Gemini model config into the fetch interceptor immediately
-  setActiveGeminiModelConfig(preferredGeminiModel, modelRoutingMode);
+  // Upfront API Key health onboarding state
+  const [healthChecked, setHealthChecked] = useState<boolean>(false);
+  const [hasEffectiveGeminiKey, setHasEffectiveGeminiKey] = useState<boolean>(true);
+  const [keyBannerDismissed, setKeyBannerDismissed] = useState<boolean>(false);
+
+  const refreshHealthStatus = useCallback(async () => {
+    try {
+      const resp = await apiFetch('/api/health');
+      if (resp.ok) {
+        const data = (await resp.json()) as { hasGeminiKey?: boolean };
+        setHasEffectiveGeminiKey(Boolean(data.hasGeminiKey));
+        setHealthChecked(true);
+      }
+    } catch {
+      // Ignore transient network check errors
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshHealthStatus();
+  }, [refreshHealthStatus]);
 
   useEffect(() => {
     setActiveGeminiModelConfig(preferredGeminiModel, modelRoutingMode);
@@ -225,13 +232,78 @@ export default function App() {
   );
   const [historyModalOpen, setHistoryModalOpen] = useState<boolean>(false);
   const [toastBanner, setToastBanner] = useState<string | null>(null);
-
-  // Export Modal State
   const [exportModalOpen, setExportModalOpen] = useState<boolean>(false);
 
-  // Persist user's workspace changes to localStorage
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const idbReadyRef = useRef<boolean>(false);
+  const quotaToastShownRef = useRef<boolean>(false);
+
   useEffect(() => {
-    const stateToSave: PersistedWorkspaceState = {
+    return () => {
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const showToast = useCallback((msg: string) => {
+    setToastBanner(msg);
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = setTimeout(() => {
+      setToastBanner((prev) => (prev === msg ? null : prev));
+      toastTimerRef.current = null;
+    }, 5500);
+  }, []);
+
+  // Hydrate / migrate large paper archive via IndexedDB on mount
+  useEffect(() => {
+    let cancelled = false;
+    if (!isIndexedDbAvailable()) return;
+
+    (async () => {
+      const idbEntries = await loadArchivedPapersFromIdb();
+      if (cancelled) return;
+      if (idbEntries && idbEntries.length > 0) {
+        idbReadyRef.current = true;
+        setSavedPapersArchive((prev) => {
+          const seen = new Set(idbEntries.map((e) => e.paperId));
+          const merged = [...idbEntries, ...prev.filter((e) => !seen.has(e.paperId))];
+          return merged.slice(0, 15);
+        });
+      } else {
+        const legacyArchive = saved?.savedPapersArchive ?? [];
+        if (legacyArchive.length > 0) {
+          const ok = await saveArchivedPapersToIdb(legacyArchive);
+          if (!cancelled && ok) {
+            idbReadyRef.current = true;
+          }
+        } else {
+          idbReadyRef.current = true;
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [saved]);
+
+  // Persist archive to IndexedDB whenever savedPapersArchive changes
+  useEffect(() => {
+    if (!isIndexedDbAvailable()) return;
+    void saveArchivedPapersToIdb(savedPapersArchive).then((ok) => {
+      if (ok) {
+        idbReadyRef.current = true;
+      }
+    });
+  }, [savedPapersArchive]);
+
+  const stateToSaveRef = useRef<PersistedWorkspaceState | null>(null);
+
+  const currentWorkspaceState = React.useMemo<PersistedWorkspaceState>(
+    () => ({
       materials,
       knowledgeNodes,
       report,
@@ -257,54 +329,97 @@ export default function App() {
       },
       inProgressTranslation,
       savedPapersArchive,
+    }),
+    [
+      materials,
+      knowledgeNodes,
+      report,
+      currentPreAnalysis,
+      currentDocument,
+      paperTitleEn,
+      paperAuthors,
+      paperArxivId,
+      paperRawText,
+      isPreAnalysisConfirmed,
+      feedbackHistory,
+      paperChatHistory,
+      activeParagraphByPaperId,
+      activeTab,
+      derivationMindMapsByPaperId,
+      annotationDetailLevel,
+      manuscriptWidthPercent,
+      preferredGeminiModel,
+      modelRoutingMode,
+      geminiAccountTier,
+      dailyTokenBudget,
+      inProgressTranslation,
+      savedPapersArchive,
+    ]
+  );
+
+  stateToSaveRef.current = currentWorkspaceState;
+
+  const flushWorkspacePersistence = useCallback(() => {
+    if (!stateToSaveRef.current) return;
+    const res = saveWorkspaceStateDetailed(stateToSaveRef.current, {
+      omitArchiveBody: idbReadyRef.current,
+    });
+    if (res.quotaExceeded && !quotaToastShownRef.current) {
+      quotaToastShownRef.current = true;
+      showToast(
+        '提示：浏览器本地存储空间接近上限，历史论文归档已自动转存至大容量 IndexedDB。'
+      );
+    }
+  }, [showToast]);
+
+  // Debounce workspace persistence (500ms) to avoid blocking keystrokes on long papers
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      flushWorkspacePersistence();
+    }, 500);
+    return () => {
+      window.clearTimeout(timer);
     };
-    saveWorkspaceState(stateToSave);
-  }, [
+  }, [currentWorkspaceState, flushWorkspacePersistence]);
+
+  // Flush synchronously before page unload/hide so no edits are lost
+  useEffect(() => {
+    const handleFlush = () => flushWorkspacePersistence();
+    window.addEventListener('pagehide', handleFlush);
+    window.addEventListener('beforeunload', handleFlush);
+    return () => {
+      window.removeEventListener('pagehide', handleFlush);
+      window.removeEventListener('beforeunload', handleFlush);
+    };
+  }, [flushWorkspacePersistence]);
+
+  const {
+    isTranslatingFull,
+    translationProgress,
+    translationError,
+    retryingChunkIndices,
+    handleConfirmAndTranslate,
+    handleResumeIncompleteTranslation,
+    handleRetryDegradedSections,
+  } = useChunkedTranslation({
     materials,
     knowledgeNodes,
-    report,
-    currentPreAnalysis,
-    currentDocument,
     paperTitleEn,
     paperAuthors,
     paperArxivId,
     paperRawText,
-    isPreAnalysisConfirmed,
-    feedbackHistory,
-    paperChatHistory,
-    activeParagraphByPaperId,
-    activeTab,
-    derivationMindMapsByPaperId,
-    annotationDetailLevel,
-    manuscriptWidthPercent,
-    preferredGeminiModel,
-    modelRoutingMode,
-    geminiAccountTier,
-    dailyTokenBudget,
+    currentPreAnalysis,
+    currentDocument,
     inProgressTranslation,
-    savedPapersArchive,
-  ]);
-
-  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (toastTimerRef.current) {
-        clearTimeout(toastTimerRef.current);
-      }
-    };
-  }, []);
-
-  const showToast = (msg: string) => {
-    setToastBanner(msg);
-    if (toastTimerRef.current) {
-      clearTimeout(toastTimerRef.current);
-    }
-    toastTimerRef.current = setTimeout(() => {
-      setToastBanner((prev) => (prev === msg ? null : prev));
-      toastTimerRef.current = null;
-    }, 5500);
-  };
+    annotationDetailLevel,
+    setIsPreAnalysisConfirmed,
+    setCurrentPreAnalysis,
+    setCurrentDocument,
+    setInProgressTranslation,
+    setSavedPapersArchive,
+    setActiveTab,
+    showToast,
+  });
 
   const handleClearAllWorkspace = () => {
     setMaterials([]);
@@ -326,6 +441,7 @@ export default function App() {
     setAnnotationDetailLevel(DEFAULT_ANNOTATION_DETAIL_LEVEL);
     setActiveTab('knowledge');
     clearSavedWorkspace();
+    void clearArchivedPapersFromIdb();
     showToast('已清空重置全部工作区数据，您可以从零开始录入新的阅读书目与待译论文。');
   };
 
@@ -534,325 +650,6 @@ export default function App() {
     showToast('论文预分析与逐章知识缺口诊断已完成！请核对预分析方案后点击确认开始全文深度翻译。');
   };
 
-  const executeChunkedTranslation = async (resumeFromSnapshot: boolean = false) => {
-    if (!currentPreAnalysis && !inProgressTranslation) return;
-    setIsPreAnalysisConfirmed(true);
-    setCurrentPreAnalysis((prev) => (prev ? { ...prev, confirmedByUser: true } : null));
-    setTranslationError(null);
-
-    const resolvedPaperId =
-      (resumeFromSnapshot && inProgressTranslation?.paperId) ||
-      currentPreAnalysis?.paperId ||
-      currentDocument?.paperId ||
-      `doc-${Date.now()}`;
-    const resolvedTitleEn =
-      (resumeFromSnapshot && inProgressTranslation?.titleEn) ||
-      paperTitleEn.trim() ||
-      currentPreAnalysis?.titleEn ||
-      'Theoretical Physics Manuscript';
-    const resolvedTitleZh =
-      (resumeFromSnapshot && inProgressTranslation?.titleZh) ||
-      currentPreAnalysis?.titleZh ||
-      resolvedTitleEn;
-    const resolvedAuthors =
-      (resumeFromSnapshot && inProgressTranslation?.authors) ||
-      paperAuthors.trim() ||
-      currentPreAnalysis?.authors ||
-      '';
-    const resolvedArxivId =
-      (resumeFromSnapshot && inProgressTranslation?.arxivIdOrDoi) ||
-      paperArxivId.trim() ||
-      currentPreAnalysis?.arxivIdOrDoi ||
-      '';
-    const sourceTextForChunking =
-      paperRawText.trim() ||
-      currentPreAnalysis?.coreInnovationSummary ||
-      resolvedTitleEn;
-    const rawTextHash = `${sourceTextForChunking.length}:${sourceTextForChunking.slice(0, 120)}`;
-
-    const chunkBudget = getRecommendedChunkBudget(annotationDetailLevel);
-    const chunks =
-      resumeFromSnapshot &&
-      inProgressTranslation &&
-      inProgressTranslation.chunks.length > 0
-        ? inProgressTranslation.chunks
-        : splitPaperIntoSectionChunks(sourceTextForChunking, {
-            maxChunkChars: chunkBudget.maxChunkChars,
-            maxParagraphsPerChunk: chunkBudget.maxParagraphsPerChunk,
-            fallbackTitleEn: resolvedTitleEn,
-          });
-
-    if (chunks.length === 0) {
-      setTranslationError('未检测到可用于分节翻译的有效论文文本，请返回补充论文内容后重试。');
-      return;
-    }
-
-    setIsTranslatingFull(true);
-    const outcomes: ChunkTranslationOutcome[] =
-      resumeFromSnapshot &&
-      inProgressTranslation &&
-      inProgressTranslation.outcomes.length === chunks.length
-        ? inProgressTranslation.outcomes.map((o) => ({ ...o }))
-        : chunks.map((chunk) => ({
-            chunkIndex: chunk.chunkIndex,
-            sectionNumber: chunk.sectionNumber,
-            sectionTitleEn: chunk.sectionTitleEn,
-            status: 'pending',
-          }));
-
-    const initialDoneCount = outcomes.filter(
-      (o) => o.status === 'completed' || o.status === 'degraded' || o.status === 'failed'
-    ).length;
-
-    setTranslationProgress({
-      currentChunk: initialDoneCount,
-      totalChunks: chunks.length,
-      currentSectionLabel:
-        initialDoneCount < chunks.length
-          ? `准备分节翻译：§${chunks[initialDoneCount].sectionNumber} ${chunks[initialDoneCount].sectionTitleEn}`
-          : '全部章节处理完毕',
-      chunks: [...outcomes],
-    });
-
-    try {
-      for (let i = 0; i < chunks.length; i++) {
-        // When resuming from a snapshot, skip chunks that already succeeded or were saved
-        if (
-          resumeFromSnapshot &&
-          (outcomes[i]?.status === 'completed' || outcomes[i]?.status === 'degraded') &&
-          outcomes[i]?.section
-        ) {
-          continue;
-        }
-
-        const chunk = chunks[i];
-        outcomes[i] = {
-          ...outcomes[i],
-          status: 'running',
-        };
-        const currentDoneBefore = outcomes.filter(
-          (o) => o.status === 'completed' || o.status === 'degraded' || o.status === 'failed'
-        ).length;
-        setTranslationProgress({
-          currentChunk: currentDoneBefore,
-          totalChunks: chunks.length,
-          currentSectionLabel: `§${chunk.sectionNumber} ${chunk.sectionTitleEn}`,
-          chunks: [...outcomes],
-        });
-
-        try {
-          const resp = await apiFetch('/api/translate-chunk', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              titleEn: resolvedTitleEn,
-              titleZh: resolvedTitleZh,
-              authors: resolvedAuthors,
-              arxivIdOrDoi: resolvedArxivId,
-              chunk,
-              materials,
-              knowledgeNodes,
-              annotationDetailLevel,
-            }),
-          });
-          const data = await resp.json();
-          if (!resp.ok) {
-            const errMsg = data?.error || `第 ${i + 1} 节翻译请求失败 (HTTP ${resp.status})`;
-            const failMeta = {
-              degraded: true,
-              sourceMode: 'deterministic_fallback' as const,
-              errorCode: 'NETWORK_ERROR' as const,
-              reason: errMsg,
-              retryable: true,
-            };
-            outcomes[i] = {
-              chunkIndex: chunk.chunkIndex,
-              sectionNumber: chunk.sectionNumber,
-              sectionTitleEn: chunk.sectionTitleEn,
-              status: 'failed',
-              section: buildFallbackSectionFromChunk(chunk, errMsg, failMeta),
-              generationMeta: failMeta,
-              errorMessage: errMsg,
-            };
-          } else {
-            outcomes[i] = {
-              chunkIndex: chunk.chunkIndex,
-              sectionNumber: data.sectionNumber || chunk.sectionNumber,
-              sectionTitleEn: data.sectionTitleEn || chunk.sectionTitleEn,
-              status: data.status === 'completed' ? 'completed' : 'degraded',
-              titleZh: data.titleZh,
-              translatedAbstractZh: data.translatedAbstractZh,
-              section: data.section,
-              terminologyItems: Array.isArray(data.terminologyItems)
-                ? data.terminologyItems
-                : [],
-              generationMeta: data.generationMeta,
-              errorMessage: data.errorMessage,
-            };
-          }
-        } catch (chunkErr) {
-          const errMsg =
-            chunkErr instanceof Error ? chunkErr.message : '单节翻译网络请求失败';
-          const netMeta = {
-            degraded: true,
-            sourceMode: 'deterministic_fallback' as const,
-            errorCode: 'NETWORK_ERROR' as const,
-            reason: errMsg,
-            retryable: true,
-          };
-          outcomes[i] = {
-            chunkIndex: chunk.chunkIndex,
-            sectionNumber: chunk.sectionNumber,
-            sectionTitleEn: chunk.sectionTitleEn,
-            status: 'failed',
-            section: buildFallbackSectionFromChunk(chunk, errMsg, netMeta),
-            generationMeta: netMeta,
-            errorMessage: errMsg,
-          };
-        }
-
-        const completedOutcomesSoFar = outcomes.filter((o) => Boolean(o.section));
-        const doneCountNow = completedOutcomesSoFar.length;
-
-        setTranslationProgress({
-          currentChunk: doneCountNow,
-          totalChunks: chunks.length,
-          currentSectionLabel: `§${chunk.sectionNumber} ${chunk.sectionTitleEn}`,
-          chunks: [...outcomes],
-        });
-
-        // Incremental Persistence: Immediately build & save partial document after every finished chunk
-        if (completedOutcomesSoFar.length > 0) {
-          const partialDoc = mergeTranslatedSectionChunks({
-            baseMeta: {
-              paperId: resolvedPaperId,
-              titleZh: resolvedTitleZh,
-              titleEn: resolvedTitleEn,
-              authors: resolvedAuthors,
-              institutionOrJournal: 'arXiv / Peer-Reviewed Preprint',
-              arxivIdOrDoi: resolvedArxivId,
-              abstractZh:
-                currentPreAnalysis?.coreInnovationSummary ||
-                currentDocument?.abstractZh ||
-                '',
-              groundingSources:
-                currentPreAnalysis?.groundingSources ||
-                currentDocument?.groundingSources ||
-                [],
-            },
-            chunkOutcomes: completedOutcomesSoFar,
-          });
-
-          setCurrentDocument(partialDoc);
-          const snapshotNow: InProgressTranslationSnapshot = {
-            paperId: resolvedPaperId,
-            titleEn: resolvedTitleEn,
-            titleZh: partialDoc.titleZh || resolvedTitleZh,
-            authors: resolvedAuthors,
-            arxivIdOrDoi: resolvedArxivId,
-            rawTextHash,
-            annotationDetailLevel,
-            chunks,
-            outcomes: [...outcomes],
-            updatedAt: new Date().toISOString(),
-          };
-          setInProgressTranslation(snapshotNow);
-
-          const partialCounts = computeDocumentSectionCounts(
-            partialDoc,
-            undefined,
-            chunks.length
-          );
-          setSavedPapersArchive((prevArchive) =>
-            upsertArchivedPaper(prevArchive, {
-              paperId: resolvedPaperId,
-              titleZh: partialDoc.titleZh || resolvedTitleZh,
-              titleEn: resolvedTitleEn,
-              authors: resolvedAuthors,
-              arxivIdOrDoi: resolvedArxivId,
-              savedAt: new Date().toISOString(),
-              annotationDetailLevel,
-              completedChunks: partialCounts.completedChunks,
-              totalChunks: chunks.length,
-              preAnalysis: currentPreAnalysis,
-              document: partialDoc,
-              paperRawText: sourceTextForChunking,
-            })
-          );
-        }
-      }
-
-      const mergedDoc = mergeTranslatedSectionChunks({
-        baseMeta: {
-          paperId: resolvedPaperId,
-          titleZh: resolvedTitleZh,
-          titleEn: resolvedTitleEn,
-          authors: resolvedAuthors,
-          institutionOrJournal: 'arXiv / Peer-Reviewed Preprint',
-          arxivIdOrDoi: resolvedArxivId,
-          abstractZh:
-            currentPreAnalysis?.coreInnovationSummary ||
-            currentDocument?.abstractZh ||
-            '',
-          groundingSources:
-            currentPreAnalysis?.groundingSources ||
-            currentDocument?.groundingSources ||
-            [],
-        },
-        chunkOutcomes: outcomes,
-      });
-
-      const activeProf = getAnnotationDetailProfile(annotationDetailLevel);
-      const finalCounts = computeDocumentSectionCounts(mergedDoc, undefined, chunks.length);
-      setCurrentDocument(mergedDoc);
-      setInProgressTranslation(null);
-      setSavedPapersArchive((prevArchive) =>
-        upsertArchivedPaper(prevArchive, {
-          paperId: resolvedPaperId,
-          titleZh: mergedDoc.titleZh,
-          titleEn: resolvedTitleEn,
-          authors: resolvedAuthors,
-          arxivIdOrDoi: resolvedArxivId,
-          savedAt: new Date().toISOString(),
-          annotationDetailLevel,
-          completedChunks: finalCounts.completedChunks,
-          totalChunks: finalCounts.totalChunks,
-          preAnalysis: currentPreAnalysis,
-          document: mergedDoc,
-          paperRawText: sourceTextForChunking,
-        })
-      );
-      setActiveTab('translation');
-
-      if (mergedDoc.generationMeta?.degraded) {
-        showToast(
-          `▲ 已完成分节处理并归档至「历史论文库」，部分章节已降级保留原文（${mergedDoc.generationMeta.reason || 'Gemini 服务降级'}），可在文稿页逐节重试。`
-        );
-      } else {
-        showToast(
-          `预分析方案已确认！已按「Lv.${activeProf.level} ${activeProf.shortLabel}」完成全 ${chunks.length} 节纯中文深度翻译与批注，并自动归档至「历史论文库」。`
-        );
-      }
-    } catch (err) {
-      const msg =
-        err instanceof Error
-          ? err.message
-          : '全文分节深度翻译请求失败，请检查网络或论文内容后重试。';
-      setTranslationError(msg);
-      showToast(msg);
-    } finally {
-      setIsTranslatingFull(false);
-    }
-  };
-
-  const handleConfirmAndTranslate = async () => {
-    await executeChunkedTranslation(false);
-  };
-
-  const handleResumeIncompleteTranslation = async () => {
-    await executeChunkedTranslation(true);
-  };
-
   const handleSelectArchivedPaper = (entry: ArchivedPaperEntry) => {
     const normalizedDoc = normalizeTranslatedPaperDocument(entry.document);
     if (!normalizedDoc) return;
@@ -899,188 +696,6 @@ export default function App() {
     showToast(`已导出《${entry.titleZh}》的 Markdown + LaTeX 学术批注文稿。`);
   };
 
-  const handleRetryDegradedSections = async (chunkIndices?: number[]) => {
-    if (!currentDocument) return;
-
-    const targetIndices =
-      chunkIndices && chunkIndices.length > 0
-        ? Array.from(new Set(chunkIndices))
-        : currentDocument.sections
-            .map((sec, idx) => (sec.generationMeta?.degraded ? sec.chunkIndex ?? idx : -1))
-            .filter((idx) => idx >= 0);
-
-    if (targetIndices.length === 0) return;
-
-    const sourceTextForChunking =
-      paperRawText.trim() ||
-      currentPreAnalysis?.coreInnovationSummary ||
-      currentDocument.titleEn;
-    const chunkBudget = getRecommendedChunkBudget(annotationDetailLevel);
-    const derivedChunks = splitPaperIntoSectionChunks(sourceTextForChunking, {
-      maxChunkChars: chunkBudget.maxChunkChars,
-      maxParagraphsPerChunk: chunkBudget.maxParagraphsPerChunk,
-      fallbackTitleEn: currentDocument.titleEn,
-    });
-
-    setRetryingChunkIndices(targetIndices);
-
-    try {
-      const updatedOutcomes: ChunkTranslationOutcome[] = currentDocument.sections.map(
-        (sec, idx) => ({
-          chunkIndex: sec.chunkIndex ?? idx,
-          sectionNumber: sec.sectionNumber,
-          sectionTitleEn: sec.titleEn,
-          status: sec.generationMeta?.degraded ? 'degraded' : 'completed',
-          section: sec,
-          terminologyItems: [],
-          generationMeta: sec.generationMeta,
-        })
-      );
-
-      for (const targetIdx of targetIndices) {
-        const existingIdx = updatedOutcomes.findIndex((o) => o.chunkIndex === targetIdx);
-        const existingSection =
-          existingIdx >= 0 ? updatedOutcomes[existingIdx].section : currentDocument.sections[targetIdx];
-
-        const chunk: PaperSectionChunk = derivedChunks[targetIdx] || {
-          chunkIndex: targetIdx,
-          totalChunks: Math.max(currentDocument.sections.length, targetIdx + 1),
-          sectionNumber: existingSection?.sectionNumber || String(targetIdx + 1),
-          sectionTitleEn: existingSection?.titleEn || `Section ${targetIdx + 1}`,
-          rawChunkText:
-            existingSection?.paragraphs.map((p) => p.originalEnExcerpt).join('\n\n') ||
-            currentDocument.abstractZh,
-          paragraphCount: existingSection?.paragraphs.length || 1,
-          charCount:
-            existingSection?.paragraphs.map((p) => p.originalEnExcerpt).join('\n\n').length ||
-            100,
-        };
-
-        try {
-          const resp = await apiFetch('/api/translate-chunk', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              titleEn: currentDocument.titleEn,
-              titleZh: currentDocument.titleZh,
-              authors: currentDocument.authors,
-              arxivIdOrDoi: currentDocument.arxivIdOrDoi,
-              chunk,
-              materials,
-              knowledgeNodes,
-              annotationDetailLevel,
-            }),
-          });
-          const data = await resp.json();
-          if (resp.ok && data.section && existingIdx >= 0) {
-            updatedOutcomes[existingIdx] = {
-              chunkIndex: chunk.chunkIndex,
-              sectionNumber: data.sectionNumber || chunk.sectionNumber,
-              sectionTitleEn: data.sectionTitleEn || chunk.sectionTitleEn,
-              status: data.status === 'completed' ? 'completed' : 'degraded',
-              titleZh: data.titleZh,
-              translatedAbstractZh: data.translatedAbstractZh,
-              section: data.section,
-              terminologyItems: Array.isArray(data.terminologyItems)
-                ? data.terminologyItems
-                : [],
-              generationMeta: data.generationMeta,
-              errorMessage: data.errorMessage,
-            };
-          } else if (existingIdx >= 0) {
-            const errMsg = data?.error || `重试第 ${targetIdx + 1} 节翻译失败`;
-            const failMeta = {
-              degraded: true,
-              sourceMode: 'deterministic_fallback' as const,
-              errorCode: 'NETWORK_ERROR' as const,
-              reason: errMsg,
-              retryable: true,
-            };
-            updatedOutcomes[existingIdx] = {
-              ...updatedOutcomes[existingIdx],
-              status: 'failed',
-              section: buildFallbackSectionFromChunk(chunk, errMsg, failMeta),
-              generationMeta: failMeta,
-              errorMessage: errMsg,
-            };
-          }
-        } catch (err) {
-          if (existingIdx >= 0) {
-            const errMsg = err instanceof Error ? err.message : '重试单节翻译网络异常';
-            const netMeta = {
-              degraded: true,
-              sourceMode: 'deterministic_fallback' as const,
-              errorCode: 'NETWORK_ERROR' as const,
-              reason: errMsg,
-              retryable: true,
-            };
-            updatedOutcomes[existingIdx] = {
-              ...updatedOutcomes[existingIdx],
-              status: 'failed',
-              section: buildFallbackSectionFromChunk(chunk, errMsg, netMeta),
-              generationMeta: netMeta,
-              errorMessage: errMsg,
-            };
-          }
-        }
-      }
-
-      const rebuiltDoc = mergeTranslatedSectionChunks({
-        baseMeta: {
-          paperId: currentDocument.paperId,
-          titleZh: currentDocument.titleZh,
-          titleEn: currentDocument.titleEn,
-          authors: currentDocument.authors,
-          institutionOrJournal: currentDocument.institutionOrJournal,
-          arxivIdOrDoi: currentDocument.arxivIdOrDoi,
-          abstractZh: currentDocument.abstractZh,
-          groundingSources: currentDocument.groundingSources,
-        },
-        chunkOutcomes: updatedOutcomes,
-      });
-
-      // Preserve previously extracted terminology entries alongside any newly recovered terms, deduplicated cleanly
-      const finalDoc: TranslatedPaperDocument = {
-        ...rebuiltDoc,
-        terminologyTable: deduplicateTerminologyEntries([
-          ...currentDocument.terminologyTable,
-          ...rebuiltDoc.terminologyTable,
-        ]),
-      };
-      const retriedCounts = computeDocumentSectionCounts(finalDoc);
-      setCurrentDocument(finalDoc);
-      setSavedPapersArchive((prevArchive) =>
-        upsertArchivedPaper(prevArchive, {
-          paperId: finalDoc.paperId,
-          titleZh: finalDoc.titleZh,
-          titleEn: finalDoc.titleEn,
-          authors: finalDoc.authors,
-          arxivIdOrDoi: finalDoc.arxivIdOrDoi,
-          savedAt: new Date().toISOString(),
-          annotationDetailLevel,
-          completedChunks: retriedCounts.completedChunks,
-          totalChunks: retriedCounts.totalChunks,
-          preAnalysis: currentPreAnalysis,
-          document: finalDoc,
-          paperRawText: sourceTextForChunking,
-        })
-      );
-
-      if (finalDoc.generationMeta?.degraded) {
-        showToast(
-          `▲ 已完成重试，当前仍有 ${
-            (finalDoc.chunkStatusSummary?.degradedChunks || 0) +
-            (finalDoc.chunkStatusSummary?.failedChunks || 0)
-          } 节处于降级状态。`
-        );
-      } else {
-        showToast('● 已成功重试恢复全部降级章节的 Gemini 深度翻译与批注！');
-      }
-    } finally {
-      setRetryingChunkIndices([]);
-    }
-  };
-
   const exportedMarkdownText = React.useMemo(
     () =>
       exportAcademicMarkdown(
@@ -1111,10 +726,10 @@ export default function App() {
       onAutoRepairAndReset={handleAutoRepairWorkspaceState}
       onExportBackup={handleDownloadMarkdownFile}
     >
-      <div className="min-h-screen flex flex-col bg-[#F8FAFC] text-slate-900">
-        {/* Strict 3-Zone Top Navigation Bar Contract — Responsive across 375px / 768px / 1440px */}
+      <div className="min-h-screen flex flex-col bg-[#F8FAFC] text-slate-900 overflow-x-hidden">
+        {/* Strict 3-Zone Top Navigation Bar Contract */}
         <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-xs border-b border-slate-200 px-3 sm:px-6 py-2 sm:py-3">
-          <div className="max-w-[1380px] mx-auto flex flex-wrap md:flex-nowrap items-center justify-between gap-2 md:gap-4 lg:gap-6">
+          <div className="max-w-[1380px] mx-auto flex flex-wrap lg:flex-nowrap items-center justify-between gap-2 lg:gap-6">
             {/* Zone 1: Single text element wordmark */}
             <a
               href="#top"
@@ -1130,7 +745,7 @@ export default function App() {
             {/* Zone 2: 4 concise single-line text navigation links */}
             <nav
               aria-label="主工作流导航"
-              className="order-3 w-full pt-1.5 border-t border-slate-100 md:order-none md:w-auto md:pt-0 md:border-t-0 flex items-center justify-between sm:justify-start gap-2 sm:gap-4 lg:gap-6 text-xs sm:text-sm font-medium text-slate-600 overflow-x-auto"
+              className="order-3 w-full pt-1.5 border-t border-slate-100 lg:order-none lg:w-auto lg:pt-0 lg:border-t-0 flex items-center justify-between sm:justify-start gap-2 sm:gap-5 text-xs sm:text-sm font-medium text-slate-600 overflow-x-auto"
             >
               <button
                 type="button"
@@ -1220,6 +835,43 @@ export default function App() {
             </div>
           </div>
         </header>
+
+        {/* Upfront Missing-API-Key Onboarding Banner */}
+        {healthChecked && !hasEffectiveGeminiKey && !keyBannerDismissed && (
+          <div
+            role="region"
+            aria-label="Gemini API Key 配置引导"
+            data-testid="missing-key-onboarding-banner"
+            className="bg-amber-50/95 border-b border-amber-200 px-3 sm:px-6 py-2.5 text-xs text-amber-950"
+          >
+            <div className="max-w-[1380px] mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="flex items-start sm:items-center gap-2 min-w-0">
+                <KeyRound className="w-4 h-4 text-amber-700 shrink-0 mt-0.5 sm:mt-0" />
+                <span className="leading-relaxed">
+                  当前服务端未配置公共 <code className="px-1 py-0.5 bg-amber-100 rounded font-mono text-[11px]">GEMINI_API_KEY</code>
+                  （教材目录建模、arXiv 全文抓取与 CrossRef/OpenAlex 文献核验可直接免费使用；如需启用 AI 中文深度翻译、缺口诊断与伴读导师，请填入您个人的 Google AI Studio API Key）。
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                <button
+                  type="button"
+                  onClick={() => setQuotaModalOpen(true)}
+                  className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white font-medium rounded transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  立即配置 Gemini API Key
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setKeyBannerDismissed(true)}
+                  aria-label="关闭 API Key 引导提示"
+                  className="p-1 text-amber-700 hover:text-amber-950 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Dynamic Feedback Notification Bar */}
         {toastBanner && (
@@ -1439,103 +1091,106 @@ export default function App() {
           )}
         </main>
 
-      {/* Quiet Academic Footer */}
-      <footer className="border-t border-slate-200 bg-white py-5 px-6 mt-12">
-        <div className="max-w-[1380px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
-          <div>
-            PhysicaAnnotate · 基于个人知识背景（K1–K4 分级）的理论物理英文论文深度翻译与精准批注系统
+        {/* Quiet Academic Footer */}
+        <footer className="border-t border-slate-200 bg-white py-5 px-6 mt-12">
+          <div className="max-w-[1380px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
+            <div>
+              PhysicaAnnotate · 基于个人知识背景（K1–K4 分级）的理论物理英文论文深度翻译与精准批注系统
+            </div>
+            <div className="flex items-center gap-4">
+              <span>八阶段标准科研精读工作流</span>
+              <span>·</span>
+              <span>arXiv / ar5iv / CrossRef / OpenLibrary 实时联网检索</span>
+            </div>
           </div>
-          <div className="flex items-center gap-4">
-            <span>八阶段标准科研精读工作流</span>
-            <span>·</span>
-            <span>arXiv / ar5iv / CrossRef / OpenLibrary 实时联网检索</span>
-          </div>
-        </div>
-      </footer>
+        </footer>
 
-      {/* Academic Multi-Format Document Export Dialog (Markdown / LaTeX / BibTeX) */}
-      {exportModalOpen && (
-        <Suspense fallback={null}>
-          <AcademicExportModal
-            isOpen={exportModalOpen}
-            onClose={() => setExportModalOpen(false)}
-            document={currentDocument}
-            knowledgeNodes={knowledgeNodes}
-            report={report}
-            preAnalysis={currentPreAnalysis}
-          />
-        </Suspense>
-      )}
+        {exportModalOpen && (
+          <Suspense fallback={null}>
+            <AcademicExportModal
+              isOpen={exportModalOpen}
+              onClose={() => setExportModalOpen(false)}
+              document={currentDocument}
+              knowledgeNodes={knowledgeNodes}
+              report={report}
+              preAnalysis={currentPreAnalysis}
+            />
+          </Suspense>
+        )}
 
-      {/* Multi-Paper History Archive Modal */}
-      {historyModalOpen && (
-        <Suspense fallback={null}>
-          <PaperHistoryModal
-            isOpen={historyModalOpen}
-            onClose={() => setHistoryModalOpen(false)}
-            archivedPapers={savedPapersArchive}
-            activePaperId={currentDocument?.paperId}
-            inProgressTranslation={inProgressTranslation}
-            onSelectPaper={handleSelectArchivedPaper}
-            onDeletePaper={handleDeleteArchivedPaper}
-            onExportPaperMarkdown={handleExportArchivedPaperMarkdown}
-            onResumeInProgressTranslation={handleResumeIncompleteTranslation}
-          />
-        </Suspense>
-      )}
+        {historyModalOpen && (
+          <Suspense fallback={null}>
+            <PaperHistoryModal
+              isOpen={historyModalOpen}
+              onClose={() => setHistoryModalOpen(false)}
+              archivedPapers={savedPapersArchive}
+              activePaperId={currentDocument?.paperId}
+              inProgressTranslation={inProgressTranslation}
+              onSelectPaper={handleSelectArchivedPaper}
+              onDeletePaper={handleDeleteArchivedPaper}
+              onExportPaperMarkdown={handleExportArchivedPaperMarkdown}
+              onResumeInProgressTranslation={handleResumeIncompleteTranslation}
+            />
+          </Suspense>
+        )}
 
-      {/* Unified AI Quota Real-Time Monitor, Gemini Model Selector & Annotation Detail Settings Modal */}
-      {quotaModalOpen && (
-        <Suspense fallback={null}>
-          <QuotaAndModelModal
-            isOpen={quotaModalOpen}
-            onClose={() => setQuotaModalOpen(false)}
-            activeWorkspaceTab={activeTab}
-            preferredModel={preferredGeminiModel}
-            onChangePreferredModel={(nextModel) => {
-              setPreferredGeminiModel(nextModel);
-              showToast(
-                `● 已切换首选计算模型为 ${GEMINI_MODEL_PROFILES[nextModel].titleZh}`
-              );
-            }}
-            routingMode={modelRoutingMode}
-            onChangeRoutingMode={(nextMode) => {
-              setModelRoutingMode(nextMode);
-              showToast(
-                nextMode === 'strict'
-                  ? `● 已开启「严格锁定模型」：仅调用 ${GEMINI_MODEL_PROFILES[preferredGeminiModel].shortName}`
-                  : '● 已开启「智能级联容错」：优先调用所选模型，遇拥塞、超时或配额受限时自动平滑回退至备用模型'
-              );
-            }}
-            accountTier={geminiAccountTier}
-            onChangeAccountTier={(nextTier) => {
-              setGeminiAccountTier(nextTier);
-              showToast(
-                nextTier === 'tier1'
-                  ? '● 已切换官方配额参考标准为：付费层级 (Tier 1)'
-                  : '● 已切换官方配额参考标准为：免费层级 (Free Tier)'
-              );
-            }}
-            dailyTokenBudget={dailyTokenBudget}
-            onChangeDailyTokenBudget={(nextBudget) => {
-              setDailyTokenBudget(nextBudget);
-              showToast(`● 已更新每日 Token 预算上限为 ${nextBudget.toLocaleString()} Tokens`);
-            }}
-            annotationDetailLevel={annotationDetailLevel}
-            onChangeAnnotationDetailLevel={(nextLevel) => {
-              setAnnotationDetailLevel(nextLevel);
-            }}
-            hasActivePaperForRegen={Boolean(currentPreAnalysis && paperRawText.trim())}
-            isTranslatingFull={isTranslatingFull}
-            onRegenerateWithNewLevel={handleConfirmAndTranslate}
-            usageEntries={usageEntries}
-            onClearUsageEntries={() => {
-              clearStoredUsageLedger();
-              showToast('已清空 AI 额度统计流水记录。');
-            }}
-          />
-        </Suspense>
-      )}
+        {quotaModalOpen && (
+          <Suspense fallback={null}>
+            <QuotaAndModelModal
+              isOpen={quotaModalOpen}
+              onClose={() => {
+                setQuotaModalOpen(false);
+                void refreshHealthStatus();
+              }}
+              activeWorkspaceTab={activeTab}
+              preferredModel={preferredGeminiModel}
+              onChangePreferredModel={(nextModel) => {
+                setPreferredGeminiModel(nextModel);
+                showToast(
+                  `● 已切换首选计算模型为 ${GEMINI_MODEL_PROFILES[nextModel].titleZh}`
+                );
+              }}
+              routingMode={modelRoutingMode}
+              onChangeRoutingMode={(nextMode) => {
+                setModelRoutingMode(nextMode);
+                showToast(
+                  nextMode === 'strict'
+                    ? `● 已开启「严格锁定模型」：仅调用 ${GEMINI_MODEL_PROFILES[preferredGeminiModel].shortName}`
+                    : '● 已开启「智能级联容错」：优先调用所选模型，遇拥塞、超时或配额受限时自动平滑回退至备用模型'
+                );
+              }}
+              accountTier={geminiAccountTier}
+              onChangeAccountTier={(nextTier) => {
+                setGeminiAccountTier(nextTier);
+                showToast(
+                  nextTier === 'tier1'
+                    ? '● 已切换官方配额参考标准为：付费层级 (Tier 1)'
+                    : '● 已切换官方配额参考标准为：免费层级 (Free Tier)'
+                );
+              }}
+              dailyTokenBudget={dailyTokenBudget}
+              onChangeDailyTokenBudget={(nextBudget) => {
+                setDailyTokenBudget(nextBudget);
+                showToast(`● 已更新每日 Token 预算上限为 ${nextBudget.toLocaleString()} Tokens`);
+              }}
+              annotationDetailLevel={annotationDetailLevel}
+              onChangeAnnotationDetailLevel={(nextLevel) => {
+                setAnnotationDetailLevel(nextLevel);
+              }}
+              hasActivePaperForRegen={Boolean(currentPreAnalysis && paperRawText.trim())}
+              isTranslatingFull={isTranslatingFull}
+              onRegenerateWithNewLevel={handleConfirmAndTranslate}
+              usageEntries={usageEntries}
+              onClearUsageEntries={() => {
+                clearStoredUsageLedger();
+                showToast('已清空本地 AI 额度统计流水记录。');
+              }}
+              onApiKeyChanged={() => {
+                void refreshHealthStatus();
+              }}
+            />
+          </Suspense>
+        )}
       </div>
     </ErrorBoundary>
   );

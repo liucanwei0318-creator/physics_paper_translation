@@ -16,6 +16,7 @@ import {
   FileText,
 } from 'lucide-react';
 import { computeDocumentSectionCounts } from '../utils/workspacePersistence';
+import { useModalEscape } from '../hooks/useModalEscape';
 
 interface PaperHistoryModalProps {
   isOpen: boolean;
@@ -42,6 +43,8 @@ export const PaperHistoryModal: React.FC<PaperHistoryModalProps> = ({
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
 
+  useModalEscape(isOpen, onClose);
+
   const filteredPapers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return archivedPapers;
@@ -67,6 +70,9 @@ export const PaperHistoryModal: React.FC<PaperHistoryModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="paper-history-modal-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
       className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
     >
       <div className="bg-white border border-slate-200 rounded-lg max-w-4xl w-full max-h-[85vh] flex flex-col shadow-lg">

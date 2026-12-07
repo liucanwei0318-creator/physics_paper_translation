@@ -54,9 +54,11 @@ export function sanitizeLatexFormula(rawLatex: string): string {
 }
 
 const HAS_BARE_LATEX_REGEX =
-  /\\(?:frac|sqrt|sum|int|prod|partial|nabla|infty|alpha|beta|gamma|delta|epsilon|varepsilon|zeta|eta|theta|vartheta|iota|kappa|lambda|mu|nu|xi|pi|rho|sigma|tau|upsilon|phi|varphi|chi|psi|omega|Gamma|Delta|Theta|Lambda|Xi|Pi|Sigma|Upsilon|Phi|Psi|Omega|mathrm|mathcal|mathbb|mathbf|mathfrak|hat|bar|tilde|vec|dot|ln|log|exp|sin|cos|tan|det|Tr|tr|langle|rangle|left|right|cdot|times|otimes|oplus|dagger|hbar|ell|le|ge|neq|equiv|approx|sim|propto|to|rightarrow|Rightarrow)\b|[A-Za-z0-9)\]}]_(?:\{[^{}]+\}|[A-Za-z0-9])|[A-Za-z0-9)\]}]\^(?:\{[^{}]+\}|[A-Za-z0-9])/;
+  /\\(?:frac|sqrt|sum|int|prod|partial|nabla|infty|alpha|beta|gamma|delta|epsilon|varepsilon|zeta|eta|theta|vartheta|iota|kappa|lambda|mu|nu|xi|pi|rho|sigma|tau|upsilon|phi|varphi|chi|psi|omega|Gamma|Delta|Theta|Lambda|Xi|Pi|Sigma|Upsilon|Phi|Psi|Omega|mathrm|mathcal|mathbb|mathbf|mathfrak|hat|bar|tilde|vec|dot|ln|log|exp|sin|cos|tan|det|Tr|tr|langle|rangle|left|right|cdot|times|otimes|oplus|dagger|hbar|ell|le|ge|neq|equiv|approx|sim|propto|to|rightarrow|Rightarrow)\b|(?<![A-Za-z0-9_])[A-Za-z0-9)\]}]+[_^]\{[^{}]+\}|(?<![A-Za-z0-9_])[A-Za-z)\]}][_^][A-Za-z0-9]{1,2}(?![A-Za-z0-9_])/;
 
-const BARE_LATEX_SINGLE_ATOM = `(?:[0-9]+\\s*)?(?:\\\\(?:left|right)[(\\[\\{|.]\\s*)?(?:\\\\[a-zA-Z]+(?:\\{(?:[^{}]|\\{(?:[^{}]|\\{[^{}]*\\})*\\})*\\})*(?:\\([A-Za-z0-9\\\\_{}^+\\-/*.,\\s]+\\))?(?:_(?:\\{(?:[^{}]|\\{[^{}]*\\})*\\}|[A-Za-z0-9\\\\]+)|\\^(?:\\{(?:[^{}]|\\{[^{}]*\\})*\\}|[A-Za-z0-9\\\\]+))*|[A-Za-z0-9()[\\]]+(?:_(?:\\{(?:[^{}]|\\{[^{}]*\\})*\\}|[A-Za-z0-9\\\\]+)|\\^(?:\\{(?:[^{}]|\\{[^{}]*\\})*\\}|[A-Za-z0-9\\\\]+))+)(?:\\s*\\\\right[)\\]\\}|.])?(?:_(?:\\{[^{}]*\\}|[A-Za-z0-9]+)|\\^(?:\\{[^{}]*\\}|[A-Za-z0-9]+))*`;
+const BARE_LATEX_SUB_OR_SUP = `(?:[_^](?:\\{(?:[^{}]|\\{[^{}]*\\})*\\}|[A-Za-z0-9]{1,2}(?![A-Za-z0-9_])))`;
+
+const BARE_LATEX_SINGLE_ATOM = `(?:[0-9]+\\s*)?(?:\\\\(?:left|right)[(\\[\\{|.]\\s*)?(?:\\\\[a-zA-Z]+(?:\\{(?:[^{}]|\\{(?:[^{}]|\\{[^{}]*\\})*\\})*\\})*(?:\\([A-Za-z0-9\\\\_{}^+\\-/*.,\\s]+\\))?${BARE_LATEX_SUB_OR_SUP}*|(?<![A-Za-z0-9_])[A-Za-z)\\]}]${BARE_LATEX_SUB_OR_SUP}+)(?:\\s*\\\\right[)\\]\\}|.])?${BARE_LATEX_SUB_OR_SUP}*`;
 
 const BARE_LATEX_ATOM_CHAIN = `(?:${BARE_LATEX_SINGLE_ATOM}\\s*)+`;
 
@@ -65,10 +67,20 @@ const BARE_LATEX_EXPR_REGEX = new RegExp(
   'g'
 );
 
+function isLikelyCodeIdentifier(expr: string): boolean {
+  const trimmed = expr.trim();
+  if (!trimmed || trimmed.includes('\\') || trimmed.includes('{')) return false;
+  // Reject snake_case / UPPER_SNAKE_CASE identifiers (e.g. GEMINI_API_KEY, server_usage_ledger)
+  if (/(?:[A-Za-z0-9]{2,}_|_[A-Za-z0-9]{3,}|_[A-Za-z0-9]+_)/.test(trimmed)) {
+    return true;
+  }
+  return false;
+}
+
 function wrapBareLatexInPlainSegment(segment: string): string {
   if (!segment) return '';
   const trimmed = segment.trim();
-  if (!trimmed || !HAS_BARE_LATEX_REGEX.test(trimmed)) {
+  if (!trimmed || !HAS_BARE_LATEX_REGEX.test(trimmed) || isLikelyCodeIdentifier(trimmed)) {
     return segment;
   }
 
@@ -79,7 +91,7 @@ function wrapBareLatexInPlainSegment(segment: string): string {
   }
 
   return segment.replace(BARE_LATEX_EXPR_REGEX, (match) => {
-    if (!HAS_BARE_LATEX_REGEX.test(match)) return match;
+    if (!HAS_BARE_LATEX_REGEX.test(match) || isLikelyCodeIdentifier(match)) return match;
     const leadWs = match.match(/^\s*/)?.[0] || '';
     const trailWs = match.match(/\s*$/)?.[0] || '';
     return `${leadWs}$${sanitizeLatexFormula(match.trim())}$${trailWs}`;
@@ -88,7 +100,7 @@ function wrapBareLatexInPlainSegment(segment: string): string {
 
 /**
  * Normalizes academic text that may contain bare LaTeX commands (even alongside existing $...$ math)
- * as well as \[...\] and \(...\) delimiters.
+ * as well as \[...\] and \(...\) delimiters, while preserving code spans and URLs.
  */
 export function normalizeAcademicMathDelimiters(raw: string): string {
   if (!raw) return '';
@@ -96,8 +108,9 @@ export function normalizeAcademicMathDelimiters(raw: string): string {
     .replace(/\\\[([\s\S]+?)\\\]/g, '$$$$$1$$$$')
     .replace(/\\\(([\s\S]+?)\\\)/g, '$$$1$$');
 
-  const existingMathRegex = /(\$\$[\s\S]+?\$\$|\$(?:\\.|[^$\\])+\$)/g;
-  const parts = converted.split(existingMathRegex);
+  const protectedSegmentRegex =
+    /(\$\$[\s\S]+?\$\$|\$(?:\\.|[^$\\])+\$|`[^`\n]+`|\[[^\]]+\]\(https?:\/\/[^\s)]+\)|https?:\/\/[^\s)<>]+)/g;
+  const parts = converted.split(protectedSegmentRegex);
 
   const joined = parts
     .map((part, idx) => {

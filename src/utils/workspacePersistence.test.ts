@@ -245,6 +245,15 @@ test('splitAcademicParagraphIntoSentences splits Chinese and English sentences w
   assert.equal(enSentences.length, 2);
   assert.ok(enSentences[0]?.startsWith('As shown in Eq. (12)'));
   assert.ok(enSentences[1]?.startsWith('Consequently, spurious drift'));
+
+  const fallbackParagraph =
+    '【实时翻译已降级，暂保留英文原文供核对｜原因：未配置 GEMINI_API_KEY，当前已降级为本地结构化响应。】\n\nWe investigate $H = \\sum J S_i \\cdot S_j$. Second sentence.';
+  const fallbackSentences = splitAcademicParagraphIntoSentences(fallbackParagraph);
+  assert.equal(fallbackSentences.length, 3);
+  assert.ok(fallbackSentences[0]?.startsWith('【实时翻译已降级'));
+  assert.ok(fallbackSentences[0]?.endsWith('】'));
+  assert.ok(fallbackSentences[1]?.startsWith('We investigate'));
+  assert.equal(fallbackSentences[2], 'Second sentence.');
 });
 
 test('upsertArchivedPaper, removeArchivedPaper, and normalizePersistedWorkspaceState manage multi-paper archive and sanitize missing arrays', async () => {
