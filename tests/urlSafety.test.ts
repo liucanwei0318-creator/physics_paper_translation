@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   sanitizeExternalUrl,
+  sanitizeInlineFigureImageUrl,
+  sanitizeSvgForDataUri,
+  validateAllowedArxivAssetUrl,
   validateStrictArxivId,
   validateOpenLibraryEditionKey,
   validateOpenLibraryPath,
@@ -56,4 +59,30 @@ test('OpenLibrary validators block injection and protocol-relative redirects', (
   assert.equal(validateOpenLibraryPath('/works/OL45804W'), '/works/OL45804W');
   assert.equal(validateOpenLibraryPath('//evil.example/redirect'), null);
   assert.equal(validateOpenLibraryPath('/works/OL45804W?x=1'), null);
+});
+
+test('validateAllowedArxivAssetUrl and sanitizeInlineFigureImageUrl defend against SSRF and SVG XSS', () => {
+  assert.equal(
+    validateAllowedArxivAssetUrl('https://ar5iv.labs.arxiv.org/html/2401.00001/assets/x1.png'),
+    'https://ar5iv.labs.arxiv.org/html/2401.00001/assets/x1.png'
+  );
+  assert.equal(validateAllowedArxivAssetUrl('http://127.0.0.1:8080/secret.png'), null);
+  assert.equal(validateAllowedArxivAssetUrl('https://evil.example.com/x1.png'), null);
+  assert.equal(
+    validateAllowedArxivAssetUrl('https://ar5iv.labs.arxiv.org/html/../secret.png'),
+    null
+  );
+
+  const safeSvg = sanitizeSvgForDataUri('<svg onload="alert(1)"><script>bad()</script><rect width="10" height="10"/></svg>');
+  assert.ok(safeSvg && !safeSvg.includes('<script>') && !safeSvg.includes('onload='));
+
+  assert.ok(
+    sanitizeInlineFigureImageUrl(
+      '/api/arxiv-asset?url=' + encodeURIComponent('https://ar5iv.labs.arxiv.org/html/1/a.png')
+    )
+  );
+  assert.equal(
+    sanitizeInlineFigureImageUrl('/api/arxiv-asset?url=' + encodeURIComponent('https://evil.com/a.png')),
+    null
+  );
 });

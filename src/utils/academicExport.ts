@@ -112,6 +112,7 @@ export function exportAcademicLatex(
     '% !TeX program = xelatex',
     '\\documentclass[11pt,a4paper]{ctexart}',
     '\\usepackage{amsmath,amssymb,amsthm,mathtools}',
+    '\\usepackage{graphicx}',
     '\\usepackage{hyperref}',
     '\\usepackage[margin=2.2cm]{geometry}',
     '',
@@ -210,6 +211,21 @@ export function exportAcademicLatex(
           lines.push(`  \\tag{${escapeLatexPreservingMath(eq.number)}}`);
         }
         lines.push('\\end{equation}');
+        lines.push('');
+      }
+
+      const safeFigures = Array.isArray(para.figures) ? para.figures : [];
+      for (const fig of safeFigures) {
+        if (!fig) continue;
+        lines.push('\\begin{figure}[htbp]');
+        lines.push('  \\centering');
+        lines.push(`  % \\includegraphics[width=0.85\\linewidth]{fig_${escapeLatexPreservingMath(fig.figureNumber)}}`);
+        lines.push(
+          `  \\caption{图 ${escapeLatexPreservingMath(fig.figureNumber)}：${escapeLatexPreservingMath(
+            fig.captionZh || fig.captionEn
+          )}}`
+        );
+        lines.push('\\end{figure}');
         lines.push('');
       }
 

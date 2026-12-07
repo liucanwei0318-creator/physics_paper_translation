@@ -810,6 +810,47 @@ const nativeFetchRef: typeof fetch | null =
     ? globalThis.fetch.bind(globalThis)
     : null;
 
+export function recordClientUsageFromMeta(
+  endpoint: string,
+  meta: GenerationMeta | null | undefined,
+  requestBodyText: string = '',
+  fallbackLatencyMs: number = 1
+): void {
+  const validMeta = meta ?? null;
+  if (!shouldRecordGeminiUsage(validMeta)) return;
+  const promptTokens =
+    typeof validMeta.promptTokens === 'number' && validMeta.promptTokens > 0
+      ? validMeta.promptTokens
+      : estimateTokensFromText(requestBodyText) || 180;
+  const completionTokens =
+    typeof validMeta.completionTokens === 'number' && validMeta.completionTokens > 0
+      ? validMeta.completionTokens
+      : 320;
+  const totalTokens =
+    typeof validMeta.totalTokens === 'number' && validMeta.totalTokens > 0
+      ? validMeta.totalTokens
+      : promptTokens + completionTokens;
+  const latencyMs =
+    typeof validMeta.latencyMs === 'number' && validMeta.latencyMs > 0
+      ? validMeta.latencyMs
+      : Math.max(1, fallbackLatencyMs);
+
+  appendUsageLogEntry({
+    id: `u-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    timestamp: validMeta.timestamp || new Date().toISOString(),
+    endpoint,
+    stageLabelZh: inferStageLabelZhFromEndpoint(endpoint),
+    requestedModel: validMeta.requestedModel || currentPreferredModel,
+    actualModel:
+      validMeta.modelUsed || (validMeta.degraded ? 'deterministic_fallback' : currentPreferredModel),
+    promptTokens,
+    completionTokens,
+    totalTokens,
+    latencyMs,
+    degraded: Boolean(validMeta.degraded),
+  });
+}
+
 export async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const baseFetch =
     nativeFetchRef ||
@@ -847,51 +888,35 @@ export async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Pr
 
   const startTime = Date.now();
   const response = await baseFetch(input, nextInit);
+  const contentType = (response.headers.get('content-type') || '').toLowerCase();
 
   if (
     isApiCall &&
+    !contentType.includes('text/event-stream') &&
     !urlStr.includes('/api/health') &&
     !urlStr.includes('/api/usage-stats') &&
     !urlStr.includes('/api/probe-models') &&
-    !urlStr.includes('/api/fetch-arxiv')
+    !urlStr.includes('/api/fetch-arxiv') &&
+    !urlStr.includes('/api/arxiv-asset') &&
+    !urlStr.includes('/api/workspace-sync')
   ) {
     try {
       const cloned = response.clone();
       const data = await cloned.json();
       const meta = extractGenerationMetaFromApiPayload(data);
-      if (shouldRecordGeminiUsage(meta)) {
-        const promptTokens =
-          typeof meta.promptTokens === 'number' && meta.promptTokens > 0
-            ? meta.promptTokens
-            : estimateTokensFromText(typeof init?.body === 'string' ? init.body : '') || 180;
-        const completionTokens =
-          typeof meta.completionTokens === 'number' && meta.completionTokens > 0
-            ? meta.completionTokens
-            : estimateTokensFromText(JSON.stringify(data)) || 320;
-        const totalTokens =
-          typeof meta.totalTokens === 'number' && meta.totalTokens > 0
-            ? meta.totalTokens
-            : promptTokens + completionTokens;
-        const latencyMs =
-          typeof meta.latencyMs === 'number' && meta.latencyMs > 0
-            ? meta.latencyMs
-            : Math.max(1, Date.now() - startTime);
-
-        appendUsageLogEntry({
-          id: `u-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-          timestamp: meta.timestamp || new Date().toISOString(),
-          endpoint: urlStr,
-          stageLabelZh: inferStageLabelZhFromEndpoint(urlStr),
-          requestedModel: meta.requestedModel || currentPreferredModel,
-          actualModel:
-            meta.modelUsed ||
-            (meta.degraded ? 'deterministic_fallback' : currentPreferredModel),
-          promptTokens,
-          completionTokens,
-          totalTokens,
-          latencyMs,
-          degraded: Boolean(meta.degraded),
-        });
+      if (meta) {
+        recordClientUsageFromMeta(
+          urlStr,
+          {
+            ...meta,
+            completionTokens:
+              typeof meta.completionTokens === 'number' && meta.completionTokens > 0
+                ? meta.completionTokens
+                : estimateTokensFromText(JSON.stringify(data)) || 320,
+          },
+          typeof init?.body === 'string' ? init.body : '',
+          Date.now() - startTime
+        );
       }
     } catch {
       // Non-JSON or aborted response; ignore

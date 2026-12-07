@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  encodeFigureMarker,
   extractDoiFromQuery,
   extractMetadataFromArxivHtml,
   extractStructuredTextFromAr5ivHtml,
   normalizeExtractedPdfText,
   normalizeArxivIdentifier,
+  parseFigureMarkersFromText,
 } from '../src/utils/arxivParser.ts';
 
 test('extractDoiFromQuery extracts clean DOI from raw strings, URLs, and citation text', () => {
@@ -89,4 +91,53 @@ test('extractMetadataFromArxivHtml extracts title, authors, abstract, and date f
   const body = extractStructuredTextFromAr5ivHtml(sampleAr5iv, meta.abstractText);
   assert.doesNotMatch(body, /## Attention Is All You Need/);
   assert.match(body, /## 1 Introduction/);
+});
+
+test('extractStructuredTextFromAr5ivHtml extracts nested figure <img> and inline <svg> into safe markers', () => {
+  const htmlWithFigures = `
+    <article class="ltx_document">
+      <section class="ltx_section">
+        <h2 class="ltx_title ltx_title_section">II Diagrams</h2>
+        <p class="ltx_p">See Fig. 1 and Fig. 2 for details.</p>
+        <figure class="ltx_figure">
+          <figure class="ltx_figure_panel">
+            <img src="x1.png" class="ltx_graphics" />
+          </figure>
+          <figcaption class="ltx_caption">Figure 1: Propagator with <math alttext="G(p)"></math>.</figcaption>
+        </figure>
+        <figure class="ltx_figure">
+          <svg width="80" height="40"><script>alert(1)</script><circle cx="20" cy="20" r="10"/></svg>
+          <figcaption class="ltx_caption">Figure 2: Inline vertex diagram.</figcaption>
+        </figure>
+      </section>
+    </article>
+  `;
+
+  const extracted = extractStructuredTextFromAr5ivHtml(
+    htmlWithFigures,
+    '',
+    'https://ar5iv.labs.arxiv.org/html/2401.00001/'
+  );
+  const parsed = parseFigureMarkersFromText(extracted);
+  assert.equal(parsed.figures.length, 2);
+  assert.equal(parsed.figures[0].figureNumber, '1');
+  assert.match(parsed.figures[0].imageUrl, /^\/api\/arxiv-asset\?url=/);
+  assert.ok(parsed.figures[0].captionEn.includes('$G(p)$'));
+
+  assert.equal(parsed.figures[1].figureNumber, '2');
+  assert.match(parsed.figures[1].imageUrl, /^data:image\/svg\+xml;base64,/);
+  const svgDecoded = Buffer.from(
+    parsed.figures[1].imageUrl.replace(/^data:image\/svg\+xml;base64,/, ''),
+    'base64'
+  ).toString('utf8');
+  assert.ok(!svgDecoded.includes('<script>'));
+
+  const encoded = encodeFigureMarker({
+    figureNumber: '3',
+    sourceKind: 'pdf_extracted',
+    imageUrl: 'data:image/png;base64,AAAA',
+    captionEn: 'Test | pipe & brackets [ok]',
+  });
+  const roundtrip = parseFigureMarkersFromText(encoded);
+  assert.equal(roundtrip.figures[0].captionEn, 'Test | pipe & brackets [ok]');
 });

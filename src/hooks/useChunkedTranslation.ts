@@ -20,7 +20,8 @@ import {
   mergeTranslatedSectionChunks,
   splitPaperIntoSectionChunks,
 } from '../utils/paperChunker';
-import { apiFetch } from '../utils/quotaTracker';
+import { apiFetch, recordClientUsageFromMeta } from '../utils/quotaTracker';
+import { consumeSseBuffer } from '../utils/streamingJsonPreview';
 import { deduplicateTerminologyEntries } from '../utils/terminologyCloud';
 import {
   computeDocumentSectionCounts,
@@ -47,6 +48,95 @@ interface UseChunkedTranslationParams {
   setSavedPapersArchive: React.Dispatch<React.SetStateAction<ArchivedPaperEntry[]>>;
   setActiveTab: React.Dispatch<React.SetStateAction<ActiveWorkspaceTab>>;
   showToast: (msg: string) => void;
+}
+
+interface StreamDeltaInfo {
+  modelUsed?: string;
+  charsReceived?: number;
+  headingZh?: string;
+  previewZh?: string;
+}
+
+async function requestChunkTranslationWithStream(
+  payload: Record<string, unknown>,
+  onDelta?: (info: StreamDeltaInfo) => void
+): Promise<{ ok: boolean; status: number; data: Record<string, unknown> }> {
+  const bodyStr = JSON.stringify(payload);
+  const startTime = Date.now();
+  const resp = await apiFetch('/api/translate-chunk-stream', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: bodyStr,
+  });
+
+  const ct = (resp.headers.get('content-type') || '').toLowerCase();
+  if (!resp.ok) {
+    const errData = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
+    return { ok: false, status: resp.status, data: errData };
+  }
+
+  if (!ct.includes('text/event-stream') || !resp.body) {
+    const data = (await resp.json()) as Record<string, unknown>;
+    return { ok: resp.ok, status: resp.status, data };
+  }
+
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+  let finalResult: Record<string, unknown> | null = null;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const parsed = consumeSseBuffer(buffer);
+    buffer = parsed.remaining;
+
+    for (const evt of parsed.events) {
+      if (evt.event === 'delta') {
+        try {
+          const deltaObj = JSON.parse(evt.data) as StreamDeltaInfo;
+          onDelta?.(deltaObj);
+        } catch {
+          // Ignore malformed incremental frame
+        }
+      } else if (evt.event === 'result') {
+        try {
+          finalResult = JSON.parse(evt.data) as Record<string, unknown>;
+        } catch {
+          // Ignore malformed final frame
+        }
+      }
+    }
+  }
+
+  if (buffer.trim()) {
+    const tail = consumeSseBuffer(`${buffer}\n\n`);
+    for (const evt of tail.events) {
+      if (evt.event === 'result') {
+        try {
+          finalResult = JSON.parse(evt.data) as Record<string, unknown>;
+        } catch {
+          // Ignore malformed trailing frame
+        }
+      }
+    }
+  }
+
+  if (!finalResult) {
+    // Graceful fallback if SSE stream closed without a result event
+    const fallbackResp = await apiFetch('/api/translate-chunk', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: bodyStr,
+    });
+    const fallbackData = (await fallbackResp.json().catch(() => ({}))) as Record<string, unknown>;
+    return { ok: fallbackResp.ok, status: fallbackResp.status, data: fallbackData };
+  }
+
+  const meta = finalResult.generationMeta as Parameters<typeof recordClientUsageFromMeta>[1];
+  recordClientUsageFromMeta('/api/translate-chunk-stream', meta, bodyStr, Date.now() - startTime);
+  return { ok: true, status: 200, data: finalResult };
 }
 
 export function useChunkedTranslation(params: UseChunkedTranslationParams) {
@@ -182,10 +272,8 @@ export function useChunkedTranslation(params: UseChunkedTranslationParams) {
         });
 
         try {
-          const resp = await apiFetch('/api/translate-chunk', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
+          const { ok, status, data } = await requestChunkTranslationWithStream(
+            {
               titleEn: resolvedTitleEn,
               titleZh: resolvedTitleZh,
               authors: resolvedAuthors,
@@ -194,11 +282,26 @@ export function useChunkedTranslation(params: UseChunkedTranslationParams) {
               materials,
               knowledgeNodes,
               annotationDetailLevel,
-            }),
-          });
-          const data = await resp.json();
-          if (!resp.ok) {
-            const errMsg = data?.error || `第 ${i + 1} 节翻译请求失败 (HTTP ${resp.status})`;
+            },
+            (deltaInfo) => {
+              setTranslationProgress((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      streamingChunkIndex: i,
+                      streamingModel: deltaInfo.modelUsed,
+                      streamingCharsReceived: deltaInfo.charsReceived,
+                      streamingHeadingZh: deltaInfo.headingZh,
+                      streamingPreviewZh: deltaInfo.previewZh,
+                    }
+                  : prev
+              );
+            }
+          );
+          if (!ok) {
+            const errMsg =
+              (typeof data?.error === 'string' && data.error) ||
+              `第 ${i + 1} 节翻译请求失败 (HTTP ${status})`;
             const failMeta = {
               degraded: true,
               sourceMode: 'deterministic_fallback' as const,
@@ -218,17 +321,23 @@ export function useChunkedTranslation(params: UseChunkedTranslationParams) {
           } else {
             outcomes[i] = {
               chunkIndex: chunk.chunkIndex,
-              sectionNumber: data.sectionNumber || chunk.sectionNumber,
-              sectionTitleEn: data.sectionTitleEn || chunk.sectionTitleEn,
+              sectionNumber:
+                (typeof data.sectionNumber === 'string' && data.sectionNumber) || chunk.sectionNumber,
+              sectionTitleEn:
+                (typeof data.sectionTitleEn === 'string' && data.sectionTitleEn) ||
+                chunk.sectionTitleEn,
               status: data.status === 'completed' ? 'completed' : 'degraded',
-              titleZh: data.titleZh,
-              translatedAbstractZh: data.translatedAbstractZh,
-              section: data.section,
+              titleZh: typeof data.titleZh === 'string' ? data.titleZh : undefined,
+              translatedAbstractZh:
+                typeof data.translatedAbstractZh === 'string'
+                  ? data.translatedAbstractZh
+                  : undefined,
+              section: data.section as ChunkTranslationOutcome['section'],
               terminologyItems: Array.isArray(data.terminologyItems)
-                ? data.terminologyItems
+                ? (data.terminologyItems as ChunkTranslationOutcome['terminologyItems'])
                 : [],
-              generationMeta: data.generationMeta,
-              errorMessage: data.errorMessage,
+              generationMeta: data.generationMeta as ChunkTranslationOutcome['generationMeta'],
+              errorMessage: typeof data.errorMessage === 'string' ? data.errorMessage : undefined,
             };
           }
         } catch (chunkErr) {

@@ -1,3 +1,10 @@
+import type { PaperFigureItem } from '../types/physics.ts';
+import {
+  sanitizeInlineFigureImageUrl,
+  sanitizeSvgForDataUri,
+  validateAllowedArxivAssetUrl,
+} from './urlSafety.ts';
+
 export interface ArxivRelatedPaper {
   arxivId: string;
   title: string;
@@ -340,16 +347,160 @@ export function extractMetadataFromArxivHtml(html: string): ExtractedArxivHtmlMe
   };
 }
 
+const FIGURE_MARKER_REGEX =
+  /\[\[FIGURE\|num=([^|\]]*)\|src=([^|\]]*)\|url=([^|\]]*)\|cap=([^\]]*)\]\]/g;
+
+function utf8ToBase64(input: string): string {
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.from(input, 'utf8').toString('base64');
+  }
+  const bytes = new TextEncoder().encode(input);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+/**
+ * Encodes an extracted figure reference as a single self-contained paragraph marker
+ * safe against delimiter collisions with LaTeX or Markdown.
+ */
+export function encodeFigureMarker(fig: {
+  figureNumber: string;
+  sourceKind: 'ar5iv' | 'pdf_extracted';
+  imageUrl: string;
+  captionEn: string;
+}): string {
+  const num = encodeURIComponent(fig.figureNumber || '1');
+  const src = fig.sourceKind === 'pdf_extracted' ? 'pdf_extracted' : 'ar5iv';
+  const url = encodeURIComponent(fig.imageUrl || '');
+  const cap = encodeURIComponent((fig.captionEn || '').slice(0, 600));
+  return `[[FIGURE|num=${num}|src=${src}|url=${url}|cap=${cap}]]`;
+}
+
+/**
+ * Extracts validated `PaperFigureItem[]` markers from a text block and replaces each
+ * marker with a compact `[Figure N: ...]` prompt hint containing zero URL/base64 bloat.
+ */
+export function parseFigureMarkersFromText(text: string): {
+  cleanedTextForPrompt: string;
+  figures: PaperFigureItem[];
+} {
+  if (!text || typeof text !== 'string' || !text.includes('[[FIGURE|')) {
+    return { cleanedTextForPrompt: text || '', figures: [] };
+  }
+
+  const figures: PaperFigureItem[] = [];
+  let idx = 0;
+  const cleanedTextForPrompt = text.replace(
+    FIGURE_MARKER_REGEX,
+    (_m, rawNum: string, rawSrc: string, rawUrl: string, rawCap: string) => {
+      idx += 1;
+      let figureNumber = String(idx);
+      let imageUrl = '';
+      let captionEn = '';
+      try {
+        figureNumber = decodeURIComponent(rawNum || '') || String(idx);
+        imageUrl = decodeURIComponent(rawUrl || '');
+        captionEn = decodeURIComponent(rawCap || '');
+      } catch {
+        return '';
+      }
+      const safeUrl = sanitizeInlineFigureImageUrl(imageUrl);
+      if (!safeUrl) {
+        return captionEn ? `[Figure ${figureNumber}: ${captionEn}]` : '';
+      }
+      const sourceKind: 'ar5iv' | 'pdf_extracted' =
+        rawSrc === 'pdf_extracted' ? 'pdf_extracted' : 'ar5iv';
+      figures.push({
+        id: `fig-${figureNumber.replace(/[^a-zA-Z0-9._-]/g, '') || idx}-${idx}`,
+        figureNumber,
+        captionEn: captionEn || `Figure ${figureNumber}`,
+        imageUrl: safeUrl,
+        sourceKind,
+      });
+      return `[Figure ${figureNumber}: ${captionEn || `Figure ${figureNumber}`}]`;
+    }
+  );
+
+  return {
+    cleanedTextForPrompt: cleanedTextForPrompt.replace(/\n{3,}/g, '\n\n').trim(),
+    figures,
+  };
+}
+
+function replaceTopLevelFigures(
+  html: string,
+  renderFigure: (innerHtml: string, figSeq: number) => string
+): string {
+  const lower = html.toLowerCase();
+  let cursor = 0;
+  let seq = 0;
+  const out: string[] = [];
+
+  while (cursor < html.length) {
+    const startIdx = lower.indexOf('<figure', cursor);
+    if (startIdx === -1) {
+      out.push(html.slice(cursor));
+      break;
+    }
+    const nextChar = lower[startIdx + 7];
+    if (nextChar && !/[\s>]/.test(nextChar)) {
+      out.push(html.slice(cursor, startIdx + 7));
+      cursor = startIdx + 7;
+      continue;
+    }
+    out.push(html.slice(cursor, startIdx));
+
+    let depth = 0;
+    let scan = startIdx;
+    let endIdx = -1;
+    while (scan < html.length) {
+      const nextOpen = lower.indexOf('<figure', scan);
+      const nextClose = lower.indexOf('</figure>', scan);
+      if (nextClose === -1) break;
+      if (nextOpen !== -1 && nextOpen < nextClose) {
+        const nc = lower[nextOpen + 7];
+        if (!nc || /[\s>]/.test(nc)) {
+          depth += 1;
+        }
+        scan = nextOpen + 7;
+      } else {
+        depth -= 1;
+        scan = nextClose + 9;
+        if (depth <= 0) {
+          endIdx = scan;
+          break;
+        }
+      }
+    }
+
+    if (endIdx === -1) {
+      out.push(html.slice(startIdx));
+      break;
+    }
+
+    seq += 1;
+    out.push(renderFigure(html.slice(startIdx, endIdx), seq));
+    cursor = endIdx;
+  }
+
+  return out.join('');
+}
+
 /**
  * Extracts structured academic text from ar5iv HTML while:
  * 1. Converting <table class="ltx_equation / ltx_eqn_table"> into standalone $$...$$ display math blocks
- * 2. Converting inline <math alttext="..."> into $...$ inline math
- * 3. Preserving section headings (h2/h3.ltx_title) with explicit "## " Markdown markers (excluding h1 document title)
- * 4. Stripping bibliography, acknowledgments, and duplicate abstract blocks
+ * 2. Converting <figure> blocks (<img> or inline <svg>) into safe [[FIGURE|...]] paragraph markers
+ * 3. Converting inline <math alttext="..."> into $...$ inline math
+ * 4. Preserving section headings (h2/h3.ltx_title) with explicit "## " Markdown markers (excluding h1 document title)
+ * 5. Stripping bibliography, acknowledgments, and duplicate abstract blocks
  */
 export function extractStructuredTextFromAr5ivHtml(
   html: string,
-  fallbackAbstract: string = ''
+  fallbackAbstract: string = '',
+  ar5ivBaseUrl: string = 'https://ar5iv.labs.arxiv.org/'
 ): string {
   if (!html || typeof html !== 'string') return '';
 
@@ -361,7 +512,95 @@ export function extractStructuredTextFromAr5ivHtml(
     .replace(/<section[^>]*class="[^"]*ltx_(?:bibliography|acknowledgements?)[^"]*"[^>]*>[\s\S]*?<\/section>/gi, ' ')
     .replace(/<div[^>]*class="[^"]*ltx_(?:bibliography|acknowledgement|dates)[^"]*"[^>]*>[\s\S]*?<\/div>/gi, ' ');
 
-  // 2. Convert display equation tables (<table class="ltx_equation..."> or <table class="ltx_eqn_table...">)
+  const convertInlineMath = (frag: string): string =>
+    frag.replace(/<math[^>]*alttext="([^"]+)"[^>]*>[\s\S]*?<\/math>/gi, (_m, alt: string) => {
+      const decoded = decodeHtmlEntities(alt).trim();
+      return decoded ? ` $${decoded}$ ` : ' ';
+    });
+
+  // 2. Capture top-level <figure> blocks (up to 16 per paper) before stripping HTML tags
+  let extractedFiguresCount = 0;
+  cleaned = replaceTopLevelFigures(cleaned, (figHtml, seq) => {
+    if (extractedFiguresCount >= 16) return ' ';
+
+    const captionMatches = [...figHtml.matchAll(/<figcaption[^>]*>([\s\S]*?)<\/figcaption>/gi)];
+    const rawCaptionHtml = captionMatches.map((m) => m[1]).join(' ');
+    const captionText = decodeHtmlEntities(
+      convertInlineMath(rawCaptionHtml).replace(/<[^>]+>/g, ' ')
+    )
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    const figNumMatch = captionText.match(/(?:Figure|Fig\.?)\s*([0-9]+(?:\.[0-9]+)?[A-Za-z]?)/i);
+    const baseNum = figNumMatch ? figNumMatch[1] : String(seq);
+
+    const imgMatches = [...figHtml.matchAll(/<img\b([^>]*)>/gi)];
+    const markers: string[] = [];
+
+    for (let i = 0; i < imgMatches.length && markers.length < 4; i++) {
+      const attrs = imgMatches[i][1] || '';
+      const classMatch = attrs.match(/\bclass\s*=\s*["']([^"']*)["']/i);
+      if (classMatch && /ltx_Math|ltx_icon/i.test(classMatch[1])) continue;
+
+      const srcMatch = attrs.match(/\bsrc\s*=\s*["']([^"']+)["']/i);
+      if (!srcMatch) continue;
+      const rawSrc = decodeHtmlEntities(srcMatch[1]).trim();
+      if (!rawSrc) continue;
+
+      let resolvedProxyUrl: string | null = null;
+      if (/^data:image\//i.test(rawSrc)) {
+        resolvedProxyUrl = sanitizeInlineFigureImageUrl(rawSrc);
+      } else {
+        try {
+          const abs = new URL(rawSrc, ar5ivBaseUrl).toString();
+          const valid = validateAllowedArxivAssetUrl(abs);
+          if (valid) {
+            resolvedProxyUrl = `/api/arxiv-asset?url=${encodeURIComponent(valid)}`;
+          }
+        } catch {
+          resolvedProxyUrl = null;
+        }
+      }
+      if (!resolvedProxyUrl) continue;
+
+      const subLabel =
+        imgMatches.length > 1 ? `${baseNum}${String.fromCharCode(97 + markers.length)}` : baseNum;
+      markers.push(
+        encodeFigureMarker({
+          figureNumber: subLabel,
+          sourceKind: 'ar5iv',
+          imageUrl: resolvedProxyUrl,
+          captionEn: captionText || `Figure ${subLabel}`,
+        })
+      );
+    }
+
+    if (markers.length === 0) {
+      const svgMatch = figHtml.match(/<svg\b[\s\S]*?<\/svg>/i);
+      if (svgMatch) {
+        const cleanSvg = sanitizeSvgForDataUri(svgMatch[0]);
+        if (cleanSvg) {
+          const dataUri = `data:image/svg+xml;base64,${utf8ToBase64(cleanSvg)}`;
+          if (sanitizeInlineFigureImageUrl(dataUri)) {
+            markers.push(
+              encodeFigureMarker({
+                figureNumber: baseNum,
+                sourceKind: 'ar5iv',
+                imageUrl: dataUri,
+                captionEn: captionText || `Figure ${baseNum}`,
+              })
+            );
+          }
+        }
+      }
+    }
+
+    if (markers.length === 0) return ' ';
+    extractedFiguresCount += 1;
+    return markers.map((mk) => `<p class="ltx_p">\n\n${mk}\n\n</p>`).join('\n');
+  });
+
+  // 3. Convert display equation tables (<table class="ltx_equation..."> or <table class="ltx_eqn_table...">)
   // into <p class="ltx_p">$$ ... $$</p> so they are captured in document order as display equations
   cleaned = cleaned.replace(
     /<table[^>]*class="[^"]*ltx_eq(?:uation|n)[^"]*"[^>]*>([\s\S]*?)<\/table>/gi,
@@ -379,16 +618,10 @@ export function extractStructuredTextFromAr5ivHtml(
     }
   );
 
-  // 3. Convert remaining inline <math alttext="..."> into $...$
-  cleaned = cleaned.replace(
-    /<math[^>]*alttext="([^"]+)"[^>]*>[\s\S]*?<\/math>/gi,
-    (_m, alt: string) => {
-      const decoded = decodeHtmlEntities(alt).trim();
-      return decoded ? ` $${decoded}$ ` : ' ';
-    }
-  );
+  // 4. Convert remaining inline <math alttext="..."> into $...$
+  cleaned = convertInlineMath(cleaned);
 
-  // 4. Extract headings (h2/h3/h4/h6 with ltx_title) and paragraphs (p with ltx_p / ltx_para) in document order
+  // 5. Extract headings (h2/h3/h4/h6 with ltx_title) and paragraphs (p with ltx_p / ltx_para) in document order
   const blockMatches = [
     ...cleaned.matchAll(
       /<(h[1-6]|p)[^>]*class="[^"]*ltx_(?:title|para|p)\b[^"]*"[^>]*>([\s\S]*?)<\/\1>/gi
@@ -403,7 +636,7 @@ export function extractStructuredTextFromAr5ivHtml(
 
   let skipCurrentSection = false;
 
-  for (const match of blockMatches.slice(0, 520)) {
+  for (const match of blockMatches.slice(0, 560)) {
     const tag = match[1].toLowerCase();
     const rawInner = decodeHtmlEntities(
       match[2]
@@ -442,7 +675,7 @@ export function extractStructuredTextFromAr5ivHtml(
       }
     }
 
-    if (rawInner.length > 8 || rawInner.includes('$$')) {
+    if (rawInner.length > 8 || rawInner.includes('$$') || rawInner.includes('[[FIGURE|')) {
       blocks.push(rawInner);
     }
   }

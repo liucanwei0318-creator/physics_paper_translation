@@ -10,6 +10,7 @@ import {
   DerivationMindMapTree,
   AnnotationDetailLevel,
   InProgressTranslationSnapshot,
+  TranslationProgressState,
 } from '../types/physics';
 import { shouldDisplayAnnotation } from '../utils/knowledgeEngine';
 import {
@@ -35,6 +36,7 @@ import { LatexBlock, MixedAcademicText } from './LatexRenderer';
 import { DerivationMindMap } from './DerivationMindMap';
 import { DiagnosticAlert } from './DiagnosticAlert';
 import { AnnotationCard } from './translation/AnnotationCard';
+import { ManuscriptFigureCard } from './translation/ManuscriptFigureCard';
 import {
   CompanionChatPanel,
   type FlattenedParagraphLocation,
@@ -124,6 +126,7 @@ interface TranslationDocumentViewProps {
   retryingChunkIndices?: number[];
   isTranslatingFull?: boolean;
   inProgressTranslation?: InProgressTranslationSnapshot | null;
+  translationProgress?: TranslationProgressState | null;
   onResumeIncompleteTranslation?: () => void;
 }
 
@@ -148,6 +151,7 @@ export const TranslationDocumentView: React.FC<TranslationDocumentViewProps> = (
   retryingChunkIndices = [],
   isTranslatingFull = false,
   inProgressTranslation = null,
+  translationProgress = null,
   onResumeIncompleteTranslation,
 }) => {
   const detailProfile = getAnnotationDetailProfile(annotationDetailLevel);
@@ -917,6 +921,25 @@ export const TranslationDocumentView: React.FC<TranslationDocumentViewProps> = (
                   max={Math.max(1, totalCount)}
                   className="w-full sm:w-80 h-1.5 accent-blue-600 rounded overflow-hidden block"
                 />
+                {isTranslatingFull && translationProgress?.streamingPreviewZh && (
+                  <div
+                    data-testid="sse-streaming-preview"
+                    className="mt-2 p-2.5 bg-white border border-blue-200 rounded text-xs space-y-1 max-w-2xl"
+                  >
+                    <div className="text-[11px] font-mono-tabular text-blue-700 flex items-center justify-between gap-2">
+                      <span>
+                        ● SSE 实时译文流（{translationProgress.streamingHeadingZh || translationProgress.currentSectionLabel}）
+                      </span>
+                      <span>
+                        {translationProgress.streamingModel || 'Gemini'} ·{' '}
+                        {translationProgress.streamingCharsReceived || 0} 字符
+                      </span>
+                    </div>
+                    <div className="text-xs font-academic-serif text-slate-800 max-h-32 overflow-y-auto whitespace-pre-wrap">
+                      <MixedAcademicText text={translationProgress.streamingPreviewZh} />
+                    </div>
+                  </div>
+                )}
               </div>
               {!isTranslatingFull && onResumeIncompleteTranslation && (
                 <button
@@ -1278,6 +1301,25 @@ export const TranslationDocumentView: React.FC<TranslationDocumentViewProps> = (
                               </div>
                             ))}
 
+                          {para.figures &&
+                            para.figures.map((fig) => (
+                              <ManuscriptFigureCard
+                                key={fig.id}
+                                figure={fig}
+                                sectionNumber={section.sectionNumber}
+                                paragraphIndex={para.paragraphIndex}
+                                onAskAboutFigure={(targetFig) =>
+                                  handleSelectParagraphContext(
+                                    para.id,
+                                    null,
+                                    `请结合 §${section.sectionNumber}.${para.paragraphIndex} 中的「图 ${targetFig.figureNumber}」（原图注：${targetFig.captionZh || targetFig.captionEn}），向我详细解释这张图展示的物理图像、坐标含义及核心结论。`,
+                                    false,
+                                    true
+                                  )
+                                }
+                              />
+                            ))}
+
                           {isMindMapOpen && generatedMindMap && (
                             <DerivationMindMap
                               tree={generatedMindMap}
@@ -1386,7 +1428,7 @@ export const TranslationDocumentView: React.FC<TranslationDocumentViewProps> = (
             }
           }}
           title="左右拖动可自由调整论文批注与 AI 导读栏宽度（双击恢复默认 58:42）"
-          className="hidden lg:flex lg:sticky lg:top-20 lg:h-[780px] lg:w-5 lg:shrink-0 flex-col items-center justify-center cursor-col-resize group select-none focus:outline-none"
+          className="hidden lg:flex lg:sticky lg:top-20 lg:self-start lg:h-[calc(100vh-6.25rem)] lg:max-h-[820px] lg:w-5 lg:shrink-0 flex-col items-center justify-center cursor-col-resize group select-none focus:outline-none"
         >
           <div
             className={`w-0.5 h-full rounded-full transition-colors ${

@@ -14,6 +14,7 @@ import {
   resetServerUsageLedger,
   sanitizeCustomApiKey,
 } from '../geminiClient.ts';
+import { sharedStateStore } from '../stateStore.ts';
 
 export function registerSystemRoutes(app: express.Express): void {
   app.get('/api/health', (req, res) => {
@@ -25,16 +26,16 @@ export function registerSystemRoutes(app: express.Express): void {
     });
   });
 
-  app.get('/api/usage-stats', (_req, res) => {
+  app.get('/api/usage-stats', async (_req, res) => {
     res.json({
       ok: true,
       supportedModels: SUPPORTED_GEMINI_TEXT_MODELS,
-      persistenceMode: 'single-instance-disk-backed',
-      recentEntries: getServerUsageLedger(100),
+      persistenceMode: sharedStateStore.backendName,
+      recentEntries: await getServerUsageLedger(100),
     });
   });
 
-  app.post('/api/usage-stats/reset', (req, res) => {
+  app.post('/api/usage-stats/reset', async (req, res) => {
     const adminToken = (process.env.ADMIN_API_TOKEN || '').trim();
     if (adminToken) {
       const provided = typeof req.headers['x-admin-token'] === 'string'
@@ -64,7 +65,7 @@ export function registerSystemRoutes(app: express.Express): void {
       }
     }
 
-    resetServerUsageLedger();
+    await resetServerUsageLedger();
     res.json({ ok: true });
   });
 

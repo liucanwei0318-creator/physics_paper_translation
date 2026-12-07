@@ -5,6 +5,7 @@ import type {
   FormulaDeepAnalysis,
   GenerationMeta,
   KnowledgeLevel,
+  PaperFigureItem,
   PaperSectionChunk,
   PrecisionAnnotation,
   TerminologyEntry,
@@ -18,7 +19,11 @@ import {
   deduplicateTerminologyEntries,
   isNonPhysicsAdministrativeTerm,
 } from './terminologyCloud.ts';
-import { normalizeExtractedPdfText } from './arxivParser.ts';
+import {
+  normalizeExtractedPdfText,
+  parseFigureMarkersFromText,
+} from './arxivParser.ts';
+import { sanitizeInlineFigureImageUrl } from './urlSafety.ts';
 
 interface RawSectionBlock {
   sectionNumber: string;
@@ -183,31 +188,37 @@ function splitTextByParagraphBudget(
     return text.trim() ? [text.trim()] : [];
   }
 
-  // Merge standalone $$...$$ equation blocks onto the preceding paragraph so an equation
-  // is never orphaned from the sentence that introduces it ("... is given by \n\n $$S_A = ...$$")
+  // Merge standalone $$...$$ equation blocks or [[FIGURE|...]] markers onto the preceding paragraph
+  // so equations and figures are never orphaned from the paragraphs that introduce them.
   const mergedParagraphs: string[] = [];
   for (const para of rawParagraphs) {
     const isPureDisplayEq = /^\$\$[\s\S]+\$\$$/.test(para);
-    if (isPureDisplayEq && mergedParagraphs.length > 0) {
+    const isPureFigureMarker = /^\[\[FIGURE\|[^\]]+\]\]$/.test(para);
+    if ((isPureDisplayEq || isPureFigureMarker) && mergedParagraphs.length > 0) {
       mergedParagraphs[mergedParagraphs.length - 1] += `\n\n${para}`;
     } else {
       mergedParagraphs.push(para);
     }
   }
 
+  // Strip base64/URL payloads from [[FIGURE|...]] when sizing chunk budgets
+  const effectiveParaLen = (para: string): number =>
+    para.replace(/\[\[FIGURE\|[^\]]+\]\]/g, '[Figure]').length;
+
   const parts: string[] = [];
   let buffer: string[] = [];
   let bufferLen = 0;
 
   for (const para of mergedParagraphs) {
-    const additionLen = para.length + (buffer.length > 0 ? 2 : 0);
+    const pLen = effectiveParaLen(para);
+    const additionLen = pLen + (buffer.length > 0 ? 2 : 0);
     const exceedsChars = buffer.length > 0 && bufferLen + additionLen > maxChunkChars;
     const exceedsParaCount = buffer.length >= maxParagraphsPerChunk;
 
     if (exceedsChars || exceedsParaCount) {
       parts.push(buffer.join('\n\n'));
       buffer = [para];
-      bufferLen = para.length;
+      bufferLen = pLen;
     } else {
       buffer.push(para);
       bufferLen += additionLen;
@@ -344,6 +355,92 @@ function extractRealDisplayEquations(
 }
 
 /**
+ * Strips raw `[[FIGURE|...]]` image URLs/base64 payloads before constructing Gemini prompts
+ * and tracks extracted `PaperFigureItem[]` by 0-based paragraph index for deterministic re-attachment.
+ */
+export function prepareChunkParagraphsWithoutRawFigureUrls(rawChunkText: string): {
+  sanitizedText: string;
+  sourceParagraphCount: number;
+  numberedSourceText: string;
+  figuresByParaIndex: Map<number, PaperFigureItem[]>;
+  allFigures: PaperFigureItem[];
+} {
+  const rawParagraphs = (rawChunkText || '')
+    .split(/\n\s*\n/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  const figuresByParaIndex = new Map<number, PaperFigureItem[]>();
+  const allFigures: PaperFigureItem[] = [];
+  const sanitizedParagraphs: string[] = [];
+
+  (rawParagraphs.length > 0 ? rawParagraphs : [rawChunkText.trim()].filter(Boolean)).forEach(
+    (para, idx) => {
+      const parsed = parseFigureMarkersFromText(para);
+      if (parsed.figures.length > 0) {
+        figuresByParaIndex.set(idx, parsed.figures);
+        allFigures.push(...parsed.figures);
+      }
+      sanitizedParagraphs.push(parsed.cleanedTextForPrompt || para);
+    }
+  );
+
+  const numberedSourceText = sanitizedParagraphs
+    .map((p, idx) => `[Paragraph ${idx + 1}]\n${p}`)
+    .join('\n\n');
+
+  return {
+    sanitizedText: sanitizedParagraphs.join('\n\n'),
+    sourceParagraphCount: sanitizedParagraphs.length,
+    numberedSourceText,
+    figuresByParaIndex,
+    allFigures,
+  };
+}
+
+/**
+ * Re-attaches deterministic figure items (with optional Gemini-translated Chinese captions)
+ * onto their corresponding section paragraphs while stripping raw marker strings.
+ */
+export function attachFiguresToTranslatedSection(
+  sec: TranslatedSection,
+  figuresByParaIndex: Map<number, PaperFigureItem[]>,
+  figureCaptionsZh?: Record<string, string>
+): TranslatedSection {
+  if (figuresByParaIndex.size === 0 || sec.paragraphs.length === 0) {
+    return sec;
+  }
+
+  const nextParagraphs = sec.paragraphs.map((p) => ({
+    ...p,
+    translatedZhText: (p.translatedZhText || '').replace(/\[\[FIGURE\|[^\]]+\]\]/g, '').trim(),
+    originalEnExcerpt: (p.originalEnExcerpt || '').replace(/\[\[FIGURE\|[^\]]+\]\]/g, '').trim(),
+  }));
+
+  for (const [rawIdx, figs] of figuresByParaIndex.entries()) {
+    const targetIdx = Math.min(Math.max(0, rawIdx), nextParagraphs.length - 1);
+    const enrichedFigs = figs.map((fig) => {
+      const zhCap =
+        figureCaptionsZh && typeof figureCaptionsZh[fig.figureNumber] === 'string'
+          ? figureCaptionsZh[fig.figureNumber].trim()
+          : '';
+      return zhCap ? { ...fig, captionZh: zhCap } : fig;
+    });
+    const existing = nextParagraphs[targetIdx].figures || [];
+    const existingUrls = new Set(existing.map((f) => f.imageUrl));
+    nextParagraphs[targetIdx].figures = [
+      ...existing,
+      ...enrichedFigs.filter((f) => !existingUrls.has(f.imageUrl)),
+    ];
+  }
+
+  return {
+    ...sec,
+    paragraphs: nextParagraphs,
+  };
+}
+
+/**
  * Builds an honest degraded section directly from the user's real input chunk
  * without ever fabricating unrelated physics formulas or templates.
  */
@@ -360,7 +457,8 @@ export function buildFallbackSectionFromChunk(
   const paragraphs: TranslatedParagraph[] = (rawParagraphs.length > 0 ? rawParagraphs : [chunk.rawChunkText]).map(
     (rawP, idx) => {
       const paraNum = idx + 1;
-      const cleanExcerpt = rawP
+      const parsedFigs = parseFigureMarkersFromText(rawP);
+      const cleanExcerpt = parsedFigs.cleanedTextForPrompt
         .replace(/\\(?:begin|end)\{(?:abstract|document)\}/gi, '')
         .replace(/\\(?:sub)*section\*?\{([^}]*)\}/gi, '【$1】')
         .trim();
@@ -372,6 +470,7 @@ export function buildFallbackSectionFromChunk(
         originalEnExcerpt: cleanExcerpt,
         translatedZhText: `【实时翻译已降级，暂保留英文原文供核对${reason ? `｜原因：${reason}` : ''}】\n\n${cleanExcerpt}`,
         equations: extractRealDisplayEquations(cleanExcerpt, chunk.sectionNumber, paraNum),
+        figures: parsedFigs.figures.length > 0 ? parsedFigs.figures : undefined,
         annotations: [],
       };
     }
@@ -746,6 +845,38 @@ export function normalizeTranslatedParagraph(
     }))
     .filter((eq) => eq.latex.trim().length > 0);
 
+  const rawFigures = Array.isArray(p.figures) ? p.figures : [];
+  const figures: PaperFigureItem[] = rawFigures
+    .filter((fig): fig is Record<string, unknown> => Boolean(fig) && typeof fig === 'object')
+    .map((fig, figIdx): PaperFigureItem | null => {
+      const safeUrl = sanitizeInlineFigureImageUrl(
+        typeof fig.imageUrl === 'string' ? fig.imageUrl : ''
+      );
+      if (!safeUrl) return null;
+      const figureNumber =
+        typeof fig.figureNumber === 'string' && fig.figureNumber.trim()
+          ? fig.figureNumber.trim()
+          : String(figIdx + 1);
+      return {
+        id:
+          typeof fig.id === 'string' && fig.id.trim()
+            ? fig.id.trim()
+            : `fig-${id}-${figIdx + 1}`,
+        figureNumber,
+        captionEn:
+          typeof fig.captionEn === 'string' && fig.captionEn.trim()
+            ? fig.captionEn.trim()
+            : `Figure ${figureNumber}`,
+        captionZh:
+          typeof fig.captionZh === 'string' && fig.captionZh.trim()
+            ? fig.captionZh.trim()
+            : undefined,
+        imageUrl: safeUrl,
+        sourceKind: fig.sourceKind === 'pdf_extracted' ? 'pdf_extracted' : 'ar5iv',
+      };
+    })
+    .filter((fig): fig is PaperFigureItem => fig !== null);
+
   const rawAnnotations = Array.isArray(p.annotations) ? p.annotations : [];
   const annotations = rawAnnotations
     .filter((a) => Boolean(a) && typeof a === 'object')
@@ -782,6 +913,7 @@ export function normalizeTranslatedParagraph(
         ? p.translationZh
         : '',
     equations,
+    ...(figures.length > 0 ? { figures } : {}),
     ambiguityNote: cleanOptionalText(p.ambiguityNote),
     authorIssueNote: cleanOptionalText(p.authorIssueNote),
     annotations,

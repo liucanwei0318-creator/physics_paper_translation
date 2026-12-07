@@ -82,3 +82,95 @@ export function validateOpenLibraryPath(raw: string | undefined | null): string 
   const trimmed = raw.trim();
   return OPEN_LIBRARY_PATH_REGEX.test(trimmed) ? trimmed : null;
 }
+
+const ALLOWED_ARXIV_ASSET_HOSTS = new Set([
+  'ar5iv.labs.arxiv.org',
+  'arxiv.org',
+  'export.arxiv.org',
+]);
+
+/**
+ * Validates that an upstream academic figure asset URL targets only official arXiv/ar5iv
+ * HTTPS hosts without credentials, traversal, or control characters (SSRF defense).
+ */
+export function validateAllowedArxivAssetUrl(raw: string | undefined | null): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (
+    !trimmed ||
+    trimmed.length > 2048 ||
+    CONTROL_CHAR_REGEX.test(trimmed) ||
+    trimmed.includes('..') ||
+    /%2e%2e/i.test(trimmed) ||
+    /\\/.test(trimmed)
+  ) {
+    return null;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return null;
+    if (parsed.username || parsed.password) return null;
+    if (parsed.port && parsed.port !== '443') return null;
+    if (!ALLOWED_ARXIV_ASSET_HOSTS.has(parsed.hostname.toLowerCase())) return null;
+    if (parsed.pathname.includes('..')) return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Strips potentially active script/foreignObject/event-handler content from inline ar5iv SVGs
+ * before embedding as a base64 `data:image/svg+xml` image source.
+ */
+export function sanitizeSvgForDataUri(rawSvg: string): string | null {
+  if (!rawSvg || typeof rawSvg !== 'string') return null;
+  const trimmed = rawSvg.trim();
+  if (!trimmed || trimmed.length > 150_000 || !/^<svg\b/i.test(trimmed)) {
+    return null;
+  }
+
+  let sanitized = trimmed
+    .replace(/<script\b[\s\S]*?<\/script>/gi, '')
+    .replace(/<foreignObject\b[\s\S]*?<\/foreignObject>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/javascript\s*:/gi, 'blocked:');
+
+  if (!/xmlns\s*=\s*["']http:\/\/www\.w3\.org\/2000\/svg["']/i.test(sanitized)) {
+    sanitized = sanitized.replace(/^<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+  }
+  return sanitized;
+}
+
+const DATA_IMAGE_URI_REGEX =
+  /^data:image\/(?:png|jpeg|jpg|webp|gif|svg\+xml);base64,[A-Za-z0-9+/=]+$/i;
+
+/**
+ * Validates figure image URLs before rendering inside `<img>` tags:
+ * permits local `/api/arxiv-asset?url=...` (only if inner URL is allowlisted),
+ * bounded `data:image/*;base64,...`, or direct allowlisted HTTPS arXiv/ar5iv asset URLs.
+ */
+export function sanitizeInlineFigureImageUrl(raw: string | undefined | null): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || CONTROL_CHAR_REGEX.test(trimmed)) return null;
+
+  if (DATA_IMAGE_URI_REGEX.test(trimmed)) {
+    return trimmed.length <= 1_800_000 ? trimmed : null;
+  }
+
+  if (trimmed.startsWith('/api/arxiv-asset?')) {
+    try {
+      const dummy = new URL(`https://localhost${trimmed}`);
+      const inner = dummy.searchParams.get('url');
+      if (inner && validateAllowedArxivAssetUrl(inner)) {
+        return trimmed;
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
+  return validateAllowedArxivAssetUrl(trimmed);
+}

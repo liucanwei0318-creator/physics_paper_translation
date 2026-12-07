@@ -323,7 +323,11 @@ export async function fetchArxivFullTextById(arxivId: string): Promise<{
         if (!publishedYear && htmlMeta.publishedDate) {
           publishedYear = htmlMeta.publishedDate.slice(0, 4);
         }
-        extractedBody = extractStructuredTextFromAr5ivHtml(html, abstractText);
+        extractedBody = extractStructuredTextFromAr5ivHtml(
+          html,
+          abstractText,
+          `https://ar5iv.labs.arxiv.org/html/${verifiedArxivId}/`
+        );
       }
     } catch {
       // ar5iv unreachable or timed out

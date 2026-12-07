@@ -13,14 +13,15 @@
 2. **K1–K4 个人知识背景建模（模块 1）**
    - 内置 Landau、Weinberg、Peskin、Sakurai、Wald、Polchinski 等经典理论物理教材标准章节目录解析，自动合并重复录入书目，精细区分 K1（已掌握免冗余批注）、K2（接触过按需提示）、K3（未读知识缺口）与 K4（论文专属核心机制）。
 3. **多源论文导入与可取消预分析（模块 2）**
-   - 支持 **arXiv ID / URL 自动抓取**（结合 arXiv API、ar5iv LaTeXML HTML 与 OpenAlex 多源回退补齐元数据与公式）、**PDF 原文解析**与**纯文本/LaTeX 粘贴**；预分析支持超时保护、中途取消与论文变更过期提醒。
-4. **防截断分节深度翻译与边译边读（模块 3）**
-   - 按论文自然章节智能切分长文，逐节生成中文学术译文、数学公式推导思维导图与五类深度批注。
-   - 支持边译边存、断点续译、降级章节快速定位单节重试，并与本地历史论文库实时同步真实完成节数。
-5. **去重术语词云、确定性文献核验与多格式学术导出（模块 4）**
+   - 支持 **arXiv ID / URL 自动抓取**（结合 arXiv API、ar5iv LaTeXML HTML 与 OpenAlex 多源回退补齐元数据与公式）、**坐标感知双栏 PDF 智能重排与插图提取**（支持跨多批公式重建与扫描版 PDF 直传）及 **纯文本/LaTeX 粘贴**；预分析支持超时保护、中途取消与论文变更过期提醒。
+4. **SSE 实时流式分节翻译与内嵌原论文插图（模块 3）**
+   - 基于 **SSE 流式通道**（`/api/translate-chunk-stream`）实时预览正在生成的中文译文与公式，按论文自然章节智能切分长文，逐节生成中文学术译文、数学公式推导思维导图与五类深度批注，右侧 AI 伴读导师独立吸顶滚动。
+   - **原论文插图内嵌还原**：自动提取 `ar5iv`（`<img>` / 内联 `<svg>`，经 SSRF 安全代理 `/api/arxiv-asset` 转发）及 PDF 内嵌图像，将原版物理插图与双语图注内嵌至对应译文段落，并支持点击直接结合插图提问。
+5. **去重术语词云、跨设备云端同步与多格式学术导出（模块 4）**
    - 自动汇总并按中英文规范及单复数去重全文专业术语表与交互式词云，支持联动检索 arXiv / OpenAlex 延伸文献。
    - **防幻觉文献核验**：基于 CrossRef、OpenAlex 与 arXiv 精确校验 DOI / 预印本编号，杜绝未命中时编造虚假文献。
-   - 支持一键导出 **Markdown (`.md`)**、**LaTeX 源码 (`.tex`, 适配 `XeLaTeX + ctexart`)** 与 **BibTeX 引文库 (`.bib`)**。
+   - **跨设备云端同步与 `.json` 快照**：在「历史论文库」支持基于安全随机口令的云端上传/合并拉取（`/api/workspace-sync`）与全量 `.json` 备份导入导出，同时兼容多实例 **Upstash Redis REST / Vercel KV** 分布式状态存储与本地原子落盘。
+   - 支持一键导出 **Markdown (`.md`, 含内嵌插图)**、**LaTeX 源码 (`.tex`, 适配 `XeLaTeX + ctexart + graphicx`)** 与 **BibTeX 引文库 (`.bib`)**。
 
 ---
 
@@ -64,21 +65,22 @@ physics_paper_translation/
 ├── server.ts                         # Express 应用入口、静态资源托管与优雅退出
 ├── server/
 │   ├── academicApis.ts               # arXiv / ar5iv / CrossRef / OpenAlex / OpenLibrary 确定性检索
-│   ├── geminiClient.ts               # Gemini 调度、模型智能级联容错与服务端配额台账
-│   ├── prompts.ts                    # K1–K4 诊断、深度翻译与公式推导提示词模板
-│   └── routes/                       # 分模块 API 路由 (health, knowledge, paper, quota)
+│   ├── geminiClient.ts               # Gemini 普通/流式调度、智能级联容错与共享台账统计
+│   ├── prompts.ts                    # K1–K4 诊断、流式分节翻译与双栏 PDF 公式重建提示词
+│   ├── stateStore.ts                 # 可插拔共享状态层 (Upstash Redis REST 分布式 / 原子磁盘落盘)
+│   └── routes/                       # 分模块 API 路由 (system, knowledge, paper+SSE+asset, companion, workspace)
 ├── src/
 │   ├── App.tsx                       # 主工作台状态编排与四阶段导航
 │   ├── components/
 │   │   ├── knowledge/                # 阶段一子视图：KnowledgeReportCard, AddedMaterialCard, KnowledgeNodeMatrix
 │   │   ├── quota/                    # 设置中心子视图：OfficialQuotaMatrixSection, TokenUsageAuditSection
-│   │   ├── translation/              # 阶段三子视图：AnnotationCard, CompanionChatPanel
-│   │   └── *.tsx                     # 四阶段工作台、KaTeX 渲染与多格式导出/历史档案弹窗
+│   │   ├── translation/              # 阶段三子视图：AnnotationCard, CompanionChatPanel, ManuscriptFigureCard
+│   │   └── *.tsx                     # 四阶段工作台、KaTeX 渲染与多格式导出/历史档案/云端同步弹窗
 │   ├── data/
 │   │   ├── geminiModelProfiles.ts    # Gemini 五档模型档案与官方 Free/Tier 1 配额表
 │   │   └── textbookCatalog.ts        # 经典物理教材标准目录库 (Landau, Peskin, Sakurai 等)
-│   ├── hooks/                        # useChunkedTranslation, useModalEscape
+│   ├── hooks/                        # useChunkedTranslation (含 SSE 实时消费), useModalEscape
 │   ├── types/                        # 前后端共享领域类型定义 (physics.ts)
-│   └── utils/                        # 分块翻译、范围解析、配额追踪、IndexedDB 归档与导出工具
+│   └── utils/                        # 双栏 PDF 坐标重排、SSE JSON 预览、工作区云端合并、LaTeX/导出工具
 └── tests/                            # Node 原生单元测试套件 (node --test tests/*.test.ts)
 ```

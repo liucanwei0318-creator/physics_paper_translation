@@ -15,6 +15,8 @@ import { registerSystemRoutes } from './server/routes/systemRoutes.ts';
 import { registerKnowledgeRoutes } from './server/routes/knowledgeRoutes.ts';
 import { registerPaperRoutes } from './server/routes/paperRoutes.ts';
 import { registerCompanionRoutes } from './server/routes/companionRoutes.ts';
+import { registerWorkspaceRoutes } from './server/routes/workspaceRoutes.ts';
+import { sharedStateStore } from './server/stateStore.ts';
 
 dotenv.config();
 
@@ -37,8 +39,9 @@ async function startServer() {
     next();
   });
 
-  // Scope large JSON body limit strictly to PDF base64 uploads; keep default endpoints bounded
+  // Scope large JSON body limits strictly to PDF uploads and workspace cloud sync; keep default bounded
   app.use('/api/parse-pdf', express.json({ limit: '35mb' }));
+  app.use('/api/workspace-sync', express.json({ limit: '20mb' }));
   app.use(express.json({ limit: '4mb' }));
 
   // Return clean JSON errors for malformed JSON or oversized request payloads
@@ -61,60 +64,56 @@ async function startServer() {
     }
   );
 
-  // Lightweight per-IP sliding-window rate limiter across all POST /api/* endpoints
-  const ipRequestWindows = new Map<string, number[]>();
+  // Pluggable distributed/disk sliding-window rate limiter across all POST /api/* endpoints
   const RATE_LIMIT_WINDOW_MS = 60_000;
   const RATE_LIMIT_MAX_REQUESTS = 60;
 
-  app.use('/api', (req, res, next) => {
-    if (req.method === 'POST') {
-      const clientIp = req.ip || req.socket.remoteAddress || 'local';
-      const nowMs = Date.now();
-      const recent = (ipRequestWindows.get(clientIp) || []).filter(
-        (ts) => nowMs - ts < RATE_LIMIT_WINDOW_MS
-      );
-      if (recent.length >= RATE_LIMIT_MAX_REQUESTS) {
-        res.status(429).json({
-          error: '当前请求过于频繁（超出每分钟 60 次安全保护上限），请稍候片刻再试。',
-        });
-        return;
-      }
-      recent.push(nowMs);
-      ipRequestWindows.set(clientIp, recent);
-      if (ipRequestWindows.size > 500) {
-        for (const [k, arr] of ipRequestWindows.entries()) {
-          if (arr.every((ts) => nowMs - ts >= RATE_LIMIT_WINDOW_MS)) {
-            ipRequestWindows.delete(k);
-          }
+  app.use('/api', async (req, res, next) => {
+    try {
+      if (req.method === 'POST') {
+        const clientIp = req.ip || req.socket.remoteAddress || 'local';
+        const rl = await sharedStateStore.checkRateLimit(
+          clientIp,
+          RATE_LIMIT_MAX_REQUESTS,
+          RATE_LIMIT_WINDOW_MS
+        );
+        if (!rl.allowed) {
+          res.status(429).json({
+            error: '当前请求过于频繁（超出每分钟 60 次安全保护上限），请稍候片刻再试。',
+          });
+          return;
         }
       }
+
+      const preferredModel = normalizePreferredGeminiModel(
+        req.headers['x-preferred-gemini-model'] || req.body?.preferredModel
+      );
+      const routingMode = normalizeModelRoutingMode(
+        req.headers['x-model-routing-mode'] || req.body?.routingMode
+      );
+      const customApiKey = sanitizeCustomApiKey(req.headers['x-custom-gemini-api-key']);
+
+      requestContextStorage.run(
+        {
+          preferredModel,
+          routingMode,
+          endpoint: `/api${req.path}`,
+          customApiKey,
+        },
+        () => {
+          next();
+        }
+      );
+    } catch (err) {
+      next(err);
     }
-
-    const preferredModel = normalizePreferredGeminiModel(
-      req.headers['x-preferred-gemini-model'] || req.body?.preferredModel
-    );
-    const routingMode = normalizeModelRoutingMode(
-      req.headers['x-model-routing-mode'] || req.body?.routingMode
-    );
-    const customApiKey = sanitizeCustomApiKey(req.headers['x-custom-gemini-api-key']);
-
-    requestContextStorage.run(
-      {
-        preferredModel,
-        routingMode,
-        endpoint: `/api${req.path}`,
-        customApiKey,
-      },
-      () => {
-        next();
-      }
-    );
   });
 
   registerSystemRoutes(app);
   registerKnowledgeRoutes(app);
   registerPaperRoutes(app);
   registerCompanionRoutes(app);
+  registerWorkspaceRoutes(app);
 
   const distPath = path.join(__dirname, 'dist');
   const distIndexHtml = path.join(distPath, 'index.html');

@@ -66,6 +66,7 @@ import {
   saveArchivedPapersToIdb,
   clearArchivedPapersFromIdb,
 } from './utils/archiveIdbStorage';
+import { normalizeWorkspaceSettings } from './utils/annotationSettings';
 import { useChunkedTranslation } from './hooks/useChunkedTranslation';
 import { KnowledgeStageView } from './components/KnowledgeStageView';
 import { PreAnalysisStageView } from './components/PreAnalysisStageView';
@@ -697,6 +698,57 @@ export default function App() {
     showToast(`已导出《${entry.titleZh}》的 Markdown + LaTeX 学术批注文稿。`);
   };
 
+  const handleApplySyncedWorkspace = (
+    nextState: PersistedWorkspaceState,
+    sourceLabel: string
+  ) => {
+    setMaterials(nextState.materials || []);
+    setKnowledgeNodes(nextState.knowledgeNodes || []);
+    setReport(nextState.report ?? null);
+    setCurrentPreAnalysis(nextState.currentPreAnalysis ?? null);
+    setCurrentDocument(nextState.currentDocument ?? null);
+    setPaperTitleEn(nextState.paperTitleEn || '');
+    setPaperAuthors(nextState.paperAuthors || '');
+    setPaperArxivId(nextState.paperArxivId || '');
+    setPaperRawText(nextState.paperRawText || '');
+    setIsPreAnalysisConfirmed(Boolean(nextState.isPreAnalysisConfirmed));
+    setFeedbackHistory(nextState.feedbackHistory || []);
+    setPaperChatHistory(nextState.paperChatHistory || {});
+    setActiveParagraphByPaperId(nextState.activeParagraphByPaperId || {});
+    setDerivationMindMapsByPaperId(nextState.derivationMindMapsByPaperId || {});
+    setInProgressTranslation(nextState.inProgressTranslation ?? null);
+    const nextArchive = nextState.savedPapersArchive || [];
+    setSavedPapersArchive(nextArchive);
+    if (isIndexedDbAvailable()) {
+      void saveArchivedPapersToIdb(nextArchive);
+    }
+    if (nextState.settings) {
+      const normalizedSettings = normalizeWorkspaceSettings(nextState.settings);
+      setAnnotationDetailLevel(normalizedSettings.annotationDetailLevel);
+      if (normalizedSettings.manuscriptWidthPercent !== undefined) {
+        setManuscriptWidthPercent(normalizedSettings.manuscriptWidthPercent);
+      }
+      if (normalizedSettings.preferredGeminiModel) {
+        setPreferredGeminiModel(normalizedSettings.preferredGeminiModel);
+      }
+      if (normalizedSettings.modelRoutingMode) {
+        setModelRoutingMode(normalizedSettings.modelRoutingMode);
+      }
+      if (normalizedSettings.geminiAccountTier) {
+        setGeminiAccountTier(normalizedSettings.geminiAccountTier);
+      }
+      if (normalizedSettings.dailyTokenBudget) {
+        setDailyTokenBudget(normalizedSettings.dailyTokenBudget);
+      }
+    }
+    if (nextState.activeTab) {
+      setActiveTab(nextState.activeTab);
+    }
+    showToast(
+      `● 已通过「${sourceLabel}」同步恢复工作区（${nextState.materials.length} 部教材、${nextArchive.length} 篇历史论文）。`
+    );
+  };
+
   const exportedMarkdownText = React.useMemo(
     () =>
       exportAcademicMarkdown(
@@ -727,7 +779,7 @@ export default function App() {
       onAutoRepairAndReset={handleAutoRepairWorkspaceState}
       onExportBackup={handleDownloadMarkdownFile}
     >
-      <div className="min-h-screen flex flex-col bg-[#F8FAFC] text-slate-900 overflow-x-hidden">
+      <div className="min-h-screen flex flex-col bg-[#F8FAFC] text-slate-900 overflow-x-clip">
         {/* Strict 3-Zone Top Navigation Bar Contract */}
         <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-xs border-b border-slate-200 px-3 sm:px-6 py-2 sm:py-3">
           <div className="max-w-[1380px] mx-auto flex flex-wrap lg:flex-nowrap items-center justify-between gap-2 lg:gap-6">
@@ -1047,6 +1099,7 @@ export default function App() {
                     retryingChunkIndices={retryingChunkIndices}
                     isTranslatingFull={isTranslatingFull}
                     inProgressTranslation={inProgressTranslation}
+                    translationProgress={translationProgress}
                     onResumeIncompleteTranslation={handleResumeIncompleteTranslation}
                   />
                 )}
@@ -1136,6 +1189,8 @@ export default function App() {
               onDeletePaper={handleDeleteArchivedPaper}
               onExportPaperMarkdown={handleExportArchivedPaperMarkdown}
               onResumeInProgressTranslation={handleResumeIncompleteTranslation}
+              workspaceSnapshot={currentWorkspaceState}
+              onApplyWorkspaceSnapshot={handleApplySyncedWorkspace}
             />
           </Suspense>
         )}

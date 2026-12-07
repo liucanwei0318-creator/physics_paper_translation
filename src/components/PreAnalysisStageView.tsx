@@ -1004,6 +1004,26 @@ export const PreAnalysisStageView: React.FC<PreAnalysisStageViewProps> = ({
                 className="w-full h-2 accent-blue-600 rounded overflow-hidden block"
               />
 
+              {translationProgress.streamingPreviewZh && (
+                <div
+                  data-testid="sse-streaming-preview"
+                  className="p-3 bg-white border border-blue-200 rounded-md space-y-1.5 text-xs"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono-tabular text-blue-700">
+                    <span>
+                      ● SSE 实时译文流（{translationProgress.streamingHeadingZh || translationProgress.currentSectionLabel}）
+                    </span>
+                    <span>
+                      {translationProgress.streamingModel || 'Gemini'} · 已接收{' '}
+                      {translationProgress.streamingCharsReceived || 0} 字符
+                    </span>
+                  </div>
+                  <div className="text-xs font-academic-serif text-slate-800 leading-relaxed max-h-40 overflow-y-auto whitespace-pre-wrap">
+                    <MixedAcademicText text={translationProgress.streamingPreviewZh} />
+                  </div>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-[11px] font-mono-tabular">
                 {translationProgress.chunks.map((c) => (
                   <div

@@ -239,6 +239,15 @@ export interface PrecisionAnnotation {
   suppressedByK1?: boolean;
 }
 
+export interface PaperFigureItem {
+  id: string;
+  figureNumber: string;
+  captionEn: string;
+  captionZh?: string;
+  imageUrl: string;
+  sourceKind: 'ar5iv' | 'pdf_extracted';
+}
+
 export interface TranslatedParagraph {
   id: string;
   paragraphIndex: number;
@@ -249,6 +258,7 @@ export interface TranslatedParagraph {
     number: string;
     latex: string;
   }[];
+  figures?: PaperFigureItem[];
   ambiguityNote?: string;
   authorIssueNote?: string;
   annotations: PrecisionAnnotation[];
@@ -291,6 +301,11 @@ export interface TranslationProgressState {
   totalChunks: number;
   currentSectionLabel: string;
   chunks: ChunkTranslationOutcome[];
+  streamingChunkIndex?: number;
+  streamingModel?: string;
+  streamingCharsReceived?: number;
+  streamingHeadingZh?: string;
+  streamingPreviewZh?: string;
 }
 
 export interface TerminologyEntry {

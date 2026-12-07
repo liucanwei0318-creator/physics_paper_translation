@@ -283,6 +283,7 @@ export function buildChunkTranslationPrompt(params: {
   k3k4Summary: string;
   detailLevel: AnnotationDetailLevel;
   includeAbstract?: boolean;
+  hasFigures?: boolean;
   sourceParagraphCount: number;
   numberedSourceText: string;
 }): string {
@@ -308,6 +309,7 @@ ${buildGeminiAnnotationDetailDirective(params.detailLevel, 'translation')}
 1. 下方本节原文共包含 ${params.sourceParagraphCount} 个自然段（[Paragraph 1] 至 [Paragraph ${params.sourceParagraphCount}]）。请尽量按 1:1 对应关系输出 paragraphs 数组，切勿将多个长自然段合并浓缩为单一段落！
 2. 首次出现专业术语带英文括号「中文术语（English Term）」，保留所有行内 $...$ 与独立行间公式（放入 equations 数组，不含外层 $$）；JSON 字符串中的 LaTeX 反斜杠必须双写转义（如 \\\\frac、\\\\rho、\\\\mathrm）。
 3. 严禁将基金资助机构（如 DFG、NSF、卓越集群等）、大学研究所名称或致谢用语放入 terminologyItems！terminologyItems 只允许收录纯粹的物理、数学与模型术语。
+${params.hasFigures ? '4. 若原文中出现 [Figure N: ...] 插图图注标记，请在中文译文中结合该图自然引用“图 N”，并在返回 JSON 顶层增加 "figureCaptionsZh": { "N": "图 N 图注的精确中文学术翻译" }。' : ''}
 
 本节英文原文（共 ${params.sourceParagraphCount} 段）：
 ${params.numberedSourceText}
@@ -315,6 +317,7 @@ ${params.numberedSourceText}
 请输出严格 JSON 对象（禁止 markdown 代码块之外的多余说明）：
 {
   ${params.includeAbstract ? `"titleZh": "准确的中文论文标题",\n  "translatedAbstractZh": "若本切片包含摘要或导言则给出完整中文摘要，否则留空字符串",` : ''}
+  ${params.hasFigures ? `"figureCaptionsZh": { "1": "若本节含插图，请逐个给出图注的中文学术翻译" },` : ''}
   "section": {
     "sectionNumber": "${chunk.sectionNumber || String(chunk.chunkIndex + 1)}",
     "titleZh": "本节中文标题",
@@ -383,7 +386,7 @@ ${params.numberedSourceText}
 
 export function buildPdfReconstructionPrompt(rawExtractedText: string, pageCount: number): string {
   return `You are a theoretical physics LaTeX & PDF parser. Extract the exact paper title, authors, arXiv ID / DOI (if present), and reconstruct the paper's sections and mathematical equations in clean standard LaTeX ($...$ for inline math, $$...$$ for display equations). Preserve full length without truncating sections.
-${rawExtractedText ? `Extracted raw text from PDF (${pageCount} pages, showing up to 28000 chars):\n${rawExtractedText.slice(0, 28000)}` : 'Please read the attached PDF document.'}
+${rawExtractedText ? `Extracted raw text from PDF (${pageCount} pages, showing first batch):\n${rawExtractedText.slice(0, 14000)}` : 'Please read the attached PDF document.'}
 
 Return strict JSON:
 {
@@ -391,6 +394,24 @@ Return strict JSON:
   "authors": "Author 1, Author 2",
   "arxivIdOrDoi": "arXiv ID or DOI if found",
   "reconstructedTextWithLatex": "Structured English text of the paper with section headers and restored LaTeX equations"
+}`;
+}
+
+export function buildPdfBatchContinuationPrompt(
+  batchText: string,
+  batchNumber: number,
+  totalBatches: number,
+  pageStart: number,
+  pageEnd: number
+): string {
+  return `You are a theoretical physics LaTeX & PDF parser continuing reconstruction (batch ${batchNumber}/${totalBatches}, pages ${pageStart}–${pageEnd}). Reorder any residual two-column line breaks smoothly, keep section headings, and restore mathematical formulas in clean standard LaTeX ($...$ inline, $$...$$ display equations) without summarizing or omitting paragraphs.
+
+Raw extracted batch text:
+${batchText.slice(0, 14000)}
+
+Return strict JSON:
+{
+  "reconstructedTextWithLatex": "Structured English continuation text with section headings and LaTeX equations"
 }`;
 }
 

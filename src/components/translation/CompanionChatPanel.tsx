@@ -80,7 +80,7 @@ export const CompanionChatPanel: React.FC<CompanionChatPanelProps> = ({
     <aside
       ref={chatPanelRef}
       aria-label="Gemini 论文伴读导师"
-      className="w-full lg:flex-1 lg:min-w-0 lg:sticky lg:top-20 bg-white border border-slate-200 rounded-lg shadow-xs flex flex-col h-[780px]"
+      className="w-full lg:flex-1 lg:min-w-0 lg:sticky lg:top-20 lg:self-start bg-white border border-slate-200 rounded-lg shadow-xs flex flex-col h-[720px] lg:h-[calc(100vh-6.25rem)] lg:max-h-[820px]"
     >
       {/* Chatbot Header */}
       <div className="p-4 border-b border-slate-200 space-y-3 bg-slate-900 text-white rounded-t-lg">

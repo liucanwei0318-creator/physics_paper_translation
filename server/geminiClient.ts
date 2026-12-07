@@ -1,6 +1,3 @@
-import fs from 'fs';
-import path from 'path';
-import { fileURLToPath } from 'url';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import {
@@ -21,9 +18,7 @@ import type {
   ModelRoutingMode,
   GeminiUsageLogEntry,
 } from '../src/types/physics.ts';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+import { sharedStateStore } from './stateStore.ts';
 
 export const ACADEMIC_USER_AGENT =
   'PhysicaAnnotate/1.0 (https://github.com/liucanwei0318-creator/physics_paper_translation; mailto:research@physicaannotate.org)';
@@ -71,69 +66,163 @@ export interface RequestModelContext {
 
 export const requestContextStorage = new AsyncLocalStorage<RequestModelContext>();
 
-const MAX_SERVER_LEDGER_ENTRIES = 250;
-const SERVER_LEDGER_FILE = path.resolve(__dirname, '..', '.data', 'server-usage-ledger.json');
-
-function loadPersistedServerLedger(): GeminiUsageLogEntry[] {
-  try {
-    if (fs.existsSync(SERVER_LEDGER_FILE)) {
-      const raw = fs.readFileSync(SERVER_LEDGER_FILE, 'utf-8');
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        return parsed.slice(0, MAX_SERVER_LEDGER_ENTRIES);
-      }
-    }
-  } catch {
-    // Ignore read errors on cold start or read-only fs
-  }
-  return [];
-}
-
-function flushServerLedgerToDisk(entries: GeminiUsageLogEntry[]): void {
-  try {
-    const dir = path.dirname(SERVER_LEDGER_FILE);
-    if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true });
-    }
-    fs.writeFileSync(
-      SERVER_LEDGER_FILE,
-      JSON.stringify(entries.slice(0, MAX_SERVER_LEDGER_ENTRIES)),
-      'utf-8'
-    );
-  } catch {
-    // Ignore disk write errors in ephemeral sandboxes
-  }
-}
-
-const serverUsageLedger: GeminiUsageLogEntry[] = loadPersistedServerLedger();
-
-export function getServerUsageLedger(limit: number = 100): GeminiUsageLogEntry[] {
-  return serverUsageLedger.slice(0, limit);
-}
-
-export function recordServerUsageEntry(entry: GeminiUsageLogEntry): void {
-  serverUsageLedger.unshift(entry);
-  if (serverUsageLedger.length > MAX_SERVER_LEDGER_ENTRIES) {
-    serverUsageLedger.length = MAX_SERVER_LEDGER_ENTRIES;
-  }
-  flushServerLedgerToDisk(serverUsageLedger);
-}
-
-export function resetServerUsageLedger(): void {
-  serverUsageLedger.length = 0;
-  flushServerLedgerToDisk(serverUsageLedger);
-}
-
-// Tracks temporary cooldown timestamps (ms) for primary models that timed out or returned unavailable errors
-// so multi-chunk translations route directly to the responsive model without cold-wait stalls.
-const modelCooldownUntil = new Map<string, number>();
 const MODEL_COOLDOWN_MS = 600_000;
 
+export async function getServerUsageLedger(limit: number = 100): Promise<GeminiUsageLogEntry[]> {
+  return sharedStateStore.getUsageLedger(limit);
+}
+
+export async function recordServerUsageEntry(entry: GeminiUsageLogEntry): Promise<void> {
+  await sharedStateStore.appendUsageEntry(entry, 250);
+}
+
+export async function resetServerUsageLedger(): Promise<void> {
+  await sharedStateStore.resetUsageLedger();
+}
+
+function isHeavyReasoningModel(model: SelectableGeminiModel): boolean {
+  return (
+    model === 'gemini-4-neon' ||
+    model === 'gemini-4-carbon' ||
+    model === 'gemini-4-argon'
+  );
+}
+
+async function resolveCascadeCandidates(
+  requestedModel: SelectableGeminiModel,
+  routingMode: ModelRoutingMode,
+  isUsingSharedServerKey: boolean
+): Promise<{
+  orderedModels: SelectableGeminiModel[];
+  coolingSet: Set<SelectableGeminiModel>;
+}> {
+  const cascadeFallbackOrder: SelectableGeminiModel[] = [
+    'gemini-4-hydrogen',
+    'gemini-3.1-flash-lite',
+    ...SUPPORTED_GEMINI_TEXT_MODELS.filter(
+      (m) => m !== 'gemini-4-hydrogen' && m !== 'gemini-3.1-flash-lite'
+    ),
+  ];
+
+  const candidatePool: SelectableGeminiModel[] =
+    routingMode === 'strict'
+      ? [requestedModel]
+      : [requestedModel, ...cascadeFallbackOrder.filter((m) => m !== requestedModel)];
+
+  const coolingSet = new Set<SelectableGeminiModel>();
+  if (isUsingSharedServerKey && routingMode !== 'strict') {
+    const now = Date.now();
+    const checks = await Promise.all(
+      candidatePool.map(async (m) => ({
+        model: m,
+        until: await sharedStateStore.getCooldownUntil(m),
+      }))
+    );
+    for (const c of checks) {
+      if (c.until > now) {
+        coolingSet.add(c.model);
+      }
+    }
+  }
+
+  const orderedModels =
+    routingMode === 'strict'
+      ? candidatePool
+      : [...candidatePool].sort((a, b) => {
+          const aCooling = coolingSet.has(a) ? 1 : 0;
+          const bCooling = coolingSet.has(b) ? 1 : 0;
+          if (aCooling !== bCooling) return aCooling - bCooling;
+          if (a === requestedModel) return -1;
+          if (b === requestedModel) return 1;
+          return 0;
+        });
+
+  return { orderedModels, coolingSet };
+}
+
+function computeAttemptTimeoutMs(
+  modelName: SelectableGeminiModel,
+  routingMode: ModelRoutingMode,
+  baseTimeoutMs: number
+): number {
+  if (routingMode === 'strict') {
+    if (isHeavyReasoningModel(modelName)) return Math.max(baseTimeoutMs, 120_000);
+    if (modelName === 'gemini-4-hydrogen') return Math.max(baseTimeoutMs, 75_000);
+    return Math.max(baseTimeoutMs, 45_000);
+  }
+  if (isHeavyReasoningModel(modelName)) return Math.min(30_000, baseTimeoutMs);
+  if (modelName === 'gemini-4-hydrogen') return Math.min(45_000, Math.max(baseTimeoutMs, 30_000));
+  return baseTimeoutMs;
+}
+
+function buildGeminiConfig(
+  modelName: SelectableGeminiModel,
+  routingMode: ModelRoutingMode,
+  options: { jsonMode?: boolean; systemInstruction?: string }
+): Record<string, unknown> | undefined {
+  const config: Record<string, unknown> = {};
+  if (options.jsonMode) {
+    config.responseMimeType = 'application/json';
+  }
+  if (options.systemInstruction) {
+    config.systemInstruction = options.systemInstruction;
+  }
+  if (modelName === 'gemini-4-hydrogen') {
+    config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+  } else if (modelName === 'gemini-4-neon' && routingMode !== 'strict') {
+    config.thinkingConfig = { thinkingLevel: ThinkingLevel.MEDIUM };
+  }
+  return Object.keys(config).length > 0 ? config : undefined;
+}
+
+function buildGeminiContents(
+  promptOrContents:
+    | string
+    | Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }>,
+  pdfBase64?: string
+) {
+  if (pdfBase64) {
+    return [
+      {
+        inlineData: {
+          mimeType: 'application/pdf',
+          data: pdfBase64,
+        },
+      },
+      { text: typeof promptOrContents === 'string' ? promptOrContents : '' },
+    ];
+  }
+  return promptOrContents;
+}
+
+function buildMissingKeyResult(
+  requestedModel: SelectableGeminiModel,
+  estimatedPromptTokens: number,
+  callStartMs: number
+): CascadeGenerationResult {
+  const latencyMs = Math.max(1, Date.now() - callStartMs);
+  return {
+    text: null,
+    meta: buildDegradedMeta(
+      'MISSING_KEY',
+      '未检测到有效的 Gemini API Key（可在右上角模型设置面板填入自定义 Key，或在服务端配置 `GEMINI_API_KEY`），当前已降级为本地结构化响应。',
+      false,
+      {
+        requestedModel,
+        promptTokens: estimatedPromptTokens,
+        completionTokens: 0,
+        totalTokens: estimatedPromptTokens,
+        latencyMs,
+      }
+    ),
+  };
+}
+
 /**
- * Runs supported @google/genai text models in cascade (respecting user's preferred model and routing mode)
- * and returns structured diagnostic + token usage metadata.
+ * Runs supported @google/genai text models in cascade (respecting user's preferred model,
+ * routing mode, and optionally streaming incremental deltas) and records shared ledger usage.
  */
-export async function generateWithCascadeDetailed(
+async function executeCascadeInternal(
   promptOrContents:
     | string
     | Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }>,
@@ -145,6 +234,13 @@ export async function generateWithCascadeDetailed(
     preferredModel?: SelectableGeminiModel;
     routingMode?: ModelRoutingMode;
     customApiKey?: string;
+    stream?: boolean;
+    signal?: AbortSignal;
+    onDelta?: (
+      deltaText: string,
+      accumulatedText: string,
+      modelUsed: SelectableGeminiModel
+    ) => void;
   } = {}
 ): Promise<CascadeGenerationResult> {
   const reqCtx = requestContextStorage.getStore();
@@ -163,103 +259,35 @@ export async function generateWithCascadeDetailed(
       : JSON.stringify(promptOrContents || '');
   const estimatedPromptTokens = estimateTokensFromText(promptRawText);
 
-  const recordSharedLedger = (entry: GeminiUsageLogEntry): void => {
+  const recordSharedLedger = async (entry: GeminiUsageLogEntry): Promise<void> => {
     if (isUsingSharedServerKey) {
-      recordServerUsageEntry(entry);
+      await recordServerUsageEntry(entry);
     }
   };
 
   const ai = getGenAIClient(customApiKey);
   if (!ai) {
-    const latencyMs = Math.max(1, Date.now() - callStartMs);
-    return {
-      text: null,
-      meta: buildDegradedMeta(
-        'MISSING_KEY',
-        '未检测到有效的 Gemini API Key（可在右上角模型设置面板填入自定义 Key，或在服务端配置 `GEMINI_API_KEY`），当前已降级为本地结构化响应。',
-        false,
-        {
-          requestedModel,
-          promptTokens: estimatedPromptTokens,
-          completionTokens: 0,
-          totalTokens: estimatedPromptTokens,
-          latencyMs,
-        }
-      ),
-    };
+    return buildMissingKeyResult(requestedModel, estimatedPromptTokens, callStartMs);
   }
 
   let lastClassified = classifyGeminiError(new Error('No Gemini response returned'));
-  const timeoutMs = options.timeoutMs ?? 45000;
-  const now = Date.now();
-
-  const isHeavyReasoningModel = (model: SelectableGeminiModel): boolean =>
-    model === 'gemini-4-neon' ||
-    model === 'gemini-4-carbon' ||
-    model === 'gemini-4-argon';
-
-  const cascadeFallbackOrder: SelectableGeminiModel[] = [
-    'gemini-4-hydrogen',
-    'gemini-3.1-flash-lite',
-    ...SUPPORTED_GEMINI_TEXT_MODELS.filter(
-      (m) => m !== 'gemini-4-hydrogen' && m !== 'gemini-3.1-flash-lite'
-    ),
-  ];
-
-  const candidatePool: SelectableGeminiModel[] =
-    routingMode === 'strict'
-      ? [requestedModel]
-      : [
-          requestedModel,
-          ...cascadeFallbackOrder.filter((m) => m !== requestedModel),
-        ];
-
-  const isModelCooling = (model: SelectableGeminiModel, refNow: number = Date.now()): boolean =>
-    isUsingSharedServerKey && (modelCooldownUntil.get(model) ?? 0) > refNow;
-
-  const markModelCooldown = (model: SelectableGeminiModel, durationMs: number): void => {
-    if (isUsingSharedServerKey) {
-      modelCooldownUntil.set(model, Date.now() + durationMs);
-    }
-  };
-
-  const orderedModels =
-    routingMode === 'strict'
-      ? candidatePool
-      : [...candidatePool].sort((a, b) => {
-          const aCooling = isModelCooling(a, now) ? 1 : 0;
-          const bCooling = isModelCooling(b, now) ? 1 : 0;
-          if (aCooling !== bCooling) return aCooling - bCooling;
-          if (a === requestedModel) return -1;
-          if (b === requestedModel) return 1;
-          return 0;
-        });
+  const timeoutMs = options.timeoutMs ?? 45_000;
+  const { orderedModels, coolingSet } = await resolveCascadeCandidates(
+    requestedModel,
+    routingMode,
+    isUsingSharedServerKey
+  );
 
   for (let idx = 0; idx < orderedModels.length; idx++) {
     const modelName = orderedModels[idx];
     const hasHealthyAlternative = orderedModels.some(
-      (m) => m !== modelName && !isModelCooling(m)
+      (m) => m !== modelName && !coolingSet.has(m)
     );
-    if (
-      routingMode !== 'strict' &&
-      isModelCooling(modelName) &&
-      hasHealthyAlternative
-    ) {
+    if (routingMode !== 'strict' && coolingSet.has(modelName) && hasHealthyAlternative) {
       continue;
     }
 
-    const perModelTimeoutMs: number =
-      routingMode === 'strict'
-        ? isHeavyReasoningModel(modelName)
-          ? Math.max(timeoutMs, 120_000)
-          : modelName === 'gemini-4-hydrogen'
-          ? Math.max(timeoutMs, 75_000)
-          : Math.max(timeoutMs, 45_000)
-        : isHeavyReasoningModel(modelName)
-        ? Math.min(30_000, timeoutMs)
-        : modelName === 'gemini-4-hydrogen'
-        ? Math.min(45_000, Math.max(timeoutMs, 30_000))
-        : timeoutMs;
+    const perModelTimeoutMs = computeAttemptTimeoutMs(modelName, routingMode, timeoutMs);
     const maxAttempts =
       modelName === 'gemini-3.1-flash-lite' ||
       (routingMode === 'strict' && modelName === 'gemini-4-hydrogen')
@@ -268,65 +296,104 @@ export async function generateWithCascadeDetailed(
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       let attemptTimeoutHandle: ReturnType<typeof setTimeout> | undefined;
+      let emittedAnyDelta = false;
       try {
-        const contents = options.pdfBase64
-          ? [
-              {
-                inlineData: {
-                  mimeType: 'application/pdf',
-                  data: options.pdfBase64,
-                },
-              },
-              { text: typeof promptOrContents === 'string' ? promptOrContents : '' },
-            ]
-          : promptOrContents;
+        const contents = buildGeminiContents(promptOrContents, options.pdfBase64);
+        const config = buildGeminiConfig(modelName, routingMode, options);
 
-        const config: Record<string, unknown> = {};
-        if (options.jsonMode) {
-          config.responseMimeType = 'application/json';
-        }
-        if (options.systemInstruction) {
-          config.systemInstruction = options.systemInstruction;
-        }
-        if (modelName === 'gemini-4-hydrogen') {
-          config.thinkingConfig = {
-            thinkingLevel: ThinkingLevel.LOW,
-          };
-        } else if (modelName === 'gemini-4-neon' && routingMode !== 'strict') {
-          config.thinkingConfig = {
-            thinkingLevel: ThinkingLevel.MEDIUM,
-          };
-        }
-
-        const requestPromise = ai.models.generateContent({
-          model: modelName,
-          contents,
-          config: Object.keys(config).length > 0 ? config : undefined,
-        });
-        const response = await Promise.race([
-          requestPromise,
-          new Promise<never>((_, reject) => {
-            attemptTimeoutHandle = setTimeout(
-              () => reject(new Error(`TimeoutError: ${perModelTimeoutMs}ms exceeded`)),
-              perModelTimeoutMs
-            );
-          }),
-        ]);
-
-        if (response.text && response.text.trim()) {
-          if (isUsingSharedServerKey) {
-            modelCooldownUntil.delete(modelName);
-          }
-          const cleanText = response.text.trim();
-          const latencyMs = Math.max(1, Date.now() - callStartMs);
-          const usageMeta = (response as unknown as {
-            usageMetadata?: {
+        let cleanText = '';
+        let usageMeta:
+          | {
               promptTokenCount?: number;
               candidatesTokenCount?: number;
               totalTokenCount?: number;
-            };
-          }).usageMetadata;
+            }
+          | undefined;
 
+        if (options.stream && !options.pdfBase64) {
+          const streamPromise = ai.models.generateContentStream({
+            model: modelName,
+            contents,
+            config,
+          });
+          const asyncStream = await Promise.race([
+            streamPromise,
+            new Promise<never>((_, reject) => {
+              attemptTimeoutHandle = setTimeout(
+                () => reject(new Error(`TimeoutError: ${perModelTimeoutMs}ms exceeded`)),
+                perModelTimeoutMs
+              );
+            }),
+          ]);
+          if (attemptTimeoutHandle) {
+            clearTimeout(attemptTimeoutHandle);
+            attemptTimeoutHandle = undefined;
+          }
+
+          let accumulated = '';
+          const iterator = asyncStream[Symbol.asyncIterator]();
+          while (true) {
+            if (options.signal?.aborted) {
+              throw new Error('Request aborted by client');
+            }
+            const nextStep = await Promise.race([
+              iterator.next(),
+              new Promise<never>((_, reject) => {
+                attemptTimeoutHandle = setTimeout(
+                  () => reject(new Error(`TimeoutError: ${perModelTimeoutMs}ms stream stall`)),
+                  perModelTimeoutMs
+                );
+              }),
+            ]);
+            if (attemptTimeoutHandle) {
+              clearTimeout(attemptTimeoutHandle);
+              attemptTimeoutHandle = undefined;
+            }
+            if (nextStep.done) break;
+            const part = nextStep.value;
+            if (part.usageMetadata) {
+              usageMeta = part.usageMetadata;
+            }
+            const delta = part.text || '';
+            if (delta) {
+              emittedAnyDelta = true;
+              accumulated += delta;
+              options.onDelta?.(delta, accumulated, modelName);
+            }
+          }
+          cleanText = accumulated.trim();
+        } else {
+          const requestPromise = ai.models.generateContent({
+            model: modelName,
+            contents,
+            config,
+          });
+          const response = await Promise.race([
+            requestPromise,
+            new Promise<never>((_, reject) => {
+              attemptTimeoutHandle = setTimeout(
+                () => reject(new Error(`TimeoutError: ${perModelTimeoutMs}ms exceeded`)),
+                perModelTimeoutMs
+              );
+            }),
+          ]);
+          cleanText = (response.text || '').trim();
+          usageMeta = (
+            response as unknown as {
+              usageMetadata?: {
+                promptTokenCount?: number;
+                candidatesTokenCount?: number;
+                totalTokenCount?: number;
+              };
+            }
+          ).usageMetadata;
+        }
+
+        if (cleanText) {
+          if (isUsingSharedServerKey && coolingSet.has(modelName)) {
+            await sharedStateStore.clearCooldown(modelName);
+          }
+          const latencyMs = Math.max(1, Date.now() - callStartMs);
           const promptTokens =
             typeof usageMeta?.promptTokenCount === 'number' && usageMeta.promptTokenCount > 0
               ? usageMeta.promptTokenCount
@@ -341,7 +408,7 @@ export async function generateWithCascadeDetailed(
               ? usageMeta.totalTokenCount
               : promptTokens + completionTokens;
 
-          recordSharedLedger({
+          await recordSharedLedger({
             id: `srv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
             timestamp: new Date().toISOString(),
             endpoint,
@@ -366,26 +433,38 @@ export async function generateWithCascadeDetailed(
             }),
           };
         }
-        if (isHeavyReasoningModel(modelName) || modelName === 'gemini-4-hydrogen') {
-          markModelCooldown(modelName, 180_000);
+
+        if (
+          isUsingSharedServerKey &&
+          (isHeavyReasoningModel(modelName) || modelName === 'gemini-4-hydrogen')
+        ) {
+          await sharedStateStore.setCooldownUntil(modelName, Date.now() + 180_000);
         }
       } catch (err) {
+        if (options.signal?.aborted) {
+          lastClassified = classifyGeminiError(err);
+          break;
+        }
         lastClassified = classifyGeminiError(err);
         const rawErrLower =
           (err instanceof Error ? err.message : String(err ?? '')).toLowerCase();
         const isInvalidApiKey =
           rawErrLower.includes('api_key_invalid') || rawErrLower.includes('api key not valid');
+
+        // If stream already emitted partial tokens, do not seamlessly splice a second model onto the JSON buffer
+        if (emittedAnyDelta) {
+          break;
+        }
+
         if (!lastClassified.retryable) {
-          if (
-            routingMode !== 'strict' &&
-            !isInvalidApiKey &&
-            idx < orderedModels.length - 1
-          ) {
-            markModelCooldown(modelName, MODEL_COOLDOWN_MS);
+          if (routingMode !== 'strict' && !isInvalidApiKey && idx < orderedModels.length - 1) {
+            if (isUsingSharedServerKey) {
+              await sharedStateStore.setCooldownUntil(modelName, Date.now() + MODEL_COOLDOWN_MS);
+            }
             break;
           }
           const latencyMs = Math.max(1, Date.now() - callStartMs);
-          recordSharedLedger({
+          await recordSharedLedger({
             id: `srv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
             timestamp: new Date().toISOString(),
             endpoint,
@@ -400,20 +479,16 @@ export async function generateWithCascadeDetailed(
           });
           return {
             text: null,
-            meta: buildDegradedMeta(
-              lastClassified.errorCode,
-              lastClassified.reasonZh,
-              false,
-              {
-                requestedModel,
-                promptTokens: estimatedPromptTokens,
-                completionTokens: 0,
-                totalTokens: estimatedPromptTokens,
-                latencyMs,
-              }
-            ),
+            meta: buildDegradedMeta(lastClassified.errorCode, lastClassified.reasonZh, false, {
+              requestedModel,
+              promptTokens: estimatedPromptTokens,
+              completionTokens: 0,
+              totalTokens: estimatedPromptTokens,
+              latencyMs,
+            }),
           };
         }
+
         const isTransientOverload =
           rawErrLower.includes('503') ||
           rawErrLower.includes('high demand') ||
@@ -427,14 +502,19 @@ export async function generateWithCascadeDetailed(
           continue;
         }
         if (isHeavyReasoningModel(modelName)) {
-          markModelCooldown(modelName, MODEL_COOLDOWN_MS);
+          if (isUsingSharedServerKey) {
+            await sharedStateStore.setCooldownUntil(modelName, Date.now() + MODEL_COOLDOWN_MS);
+          }
           break;
         }
         if (modelName === 'gemini-4-hydrogen') {
-          markModelCooldown(
-            modelName,
-            lastClassified.errorCode === 'RATE_LIMIT_429' ? MODEL_COOLDOWN_MS : 180_000
-          );
+          if (isUsingSharedServerKey) {
+            await sharedStateStore.setCooldownUntil(
+              modelName,
+              Date.now() +
+                (lastClassified.errorCode === 'RATE_LIMIT_429' ? MODEL_COOLDOWN_MS : 180_000)
+            );
+          }
           break;
         }
         if (attempt < maxAttempts && lastClassified.errorCode === 'RATE_LIMIT_429') {
@@ -447,10 +527,12 @@ export async function generateWithCascadeDetailed(
         }
       }
     }
+
+    if (options.signal?.aborted) break;
   }
 
   const latencyMs = Math.max(1, Date.now() - callStartMs);
-  recordSharedLedger({
+  await recordSharedLedger({
     id: `srv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     timestamp: new Date().toISOString(),
     endpoint,
@@ -479,4 +561,43 @@ export async function generateWithCascadeDetailed(
       }
     ),
   };
+}
+
+export async function generateWithCascadeDetailed(
+  promptOrContents:
+    | string
+    | Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }>,
+  options: {
+    jsonMode?: boolean;
+    pdfBase64?: string;
+    systemInstruction?: string;
+    timeoutMs?: number;
+    preferredModel?: SelectableGeminiModel;
+    routingMode?: ModelRoutingMode;
+    customApiKey?: string;
+  } = {}
+): Promise<CascadeGenerationResult> {
+  return executeCascadeInternal(promptOrContents, { ...options, stream: false });
+}
+
+export async function generateStreamWithCascadeDetailed(
+  promptOrContents:
+    | string
+    | Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }>,
+  options: {
+    jsonMode?: boolean;
+    systemInstruction?: string;
+    timeoutMs?: number;
+    preferredModel?: SelectableGeminiModel;
+    routingMode?: ModelRoutingMode;
+    customApiKey?: string;
+    signal?: AbortSignal;
+    onDelta?: (
+      deltaText: string,
+      accumulatedText: string,
+      modelUsed: SelectableGeminiModel
+    ) => void;
+  } = {}
+): Promise<CascadeGenerationResult> {
+  return executeCascadeInternal(promptOrContents, { ...options, stream: true });
 }

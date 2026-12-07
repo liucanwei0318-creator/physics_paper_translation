@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  attachFiguresToTranslatedSection,
   splitPaperIntoSectionChunks,
   buildFallbackSectionFromChunk,
   mergeTranslatedSectionChunks,
+  prepareChunkParagraphsWithoutRawFigureUrls,
 } from '../src/utils/paperChunker.ts';
+import { encodeFigureMarker } from '../src/utils/arxivParser.ts';
 
 test('splitPaperIntoSectionChunks detects LaTeX and numbered sections without merging them', () => {
   const paper = `
@@ -262,6 +265,45 @@ test('mergeTranslatedSectionChunks and exportAcademicMarkdown never throw when L
   const md = exportAcademicMarkdown(merged, [], null, null, false);
   assert.match(md, /不完整 JSON 字段防御测试/);
   assert.match(md, /黑洞表面引力/);
+});
+
+test('prepareChunkParagraphsWithoutRawFigureUrls strips base64 from prompts and re-attaches figures onto section paragraphs', () => {
+  const marker = encodeFigureMarker({
+    figureNumber: '1',
+    sourceKind: 'pdf_extracted',
+    imageUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB',
+    captionEn: 'Figure 1: One-loop self-energy diagram.',
+  });
+  const chunkText = `We compute the one-loop correction.\n\n${marker}`;
+
+  const prepared = prepareChunkParagraphsWithoutRawFigureUrls(chunkText);
+  assert.ok(!prepared.numberedSourceText.includes('base64,'), 'Prompt text must not contain raw base64 payloads');
+  assert.ok(prepared.numberedSourceText.includes('[Figure 1: Figure 1: One-loop self-energy diagram.]'));
+  assert.equal(prepared.allFigures.length, 1);
+
+  const translatedSec = attachFiguresToTranslatedSection(
+    {
+      sectionNumber: '1',
+      titleZh: '单圈修正',
+      titleEn: 'One-Loop Correction',
+      paragraphs: [
+        {
+          id: 'p-1',
+          paragraphIndex: 1,
+          statementType: '正文论述',
+          originalEnExcerpt: `We compute the one-loop correction. ${marker}`,
+          translatedZhText: '我们计算如图 1 所示的单圈修正。',
+          annotations: [],
+        },
+      ],
+    },
+    prepared.figuresByParaIndex,
+    { '1': '图 1：单圈自能费曼图。' }
+  );
+
+  assert.equal(translatedSec.paragraphs[0].figures?.length, 1);
+  assert.equal(translatedSec.paragraphs[0].figures?.[0].captionZh, '图 1：单圈自能费曼图。');
+  assert.ok(!translatedSec.paragraphs[0].originalEnExcerpt.includes('[[FIGURE|'));
 });
 
 

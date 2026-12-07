@@ -1,9 +1,15 @@
 import express from 'express';
-import { extractText } from 'unpdf';
+import { extractImages, extractText, extractTextItems, inspectPages } from 'unpdf';
 import {
   extractDoiFromQuery,
   normalizeExtractedPdfText,
+  encodeFigureMarker,
 } from '../../src/utils/arxivParser.ts';
+import {
+  reconstructPageTextFromItems,
+  groupPagesIntoBatches,
+} from '../../src/utils/pdfColumnLayout.ts';
+import { extractStreamingChinesePreview } from '../../src/utils/streamingJsonPreview.ts';
 import {
   getAnnotationDetailProfile,
   normalizeAnnotationDetailLevel,
@@ -16,16 +22,28 @@ import {
   splitPaperIntoSectionChunks,
   buildFallbackSectionFromChunk,
   normalizeTranslatedSection,
+  prepareChunkParagraphsWithoutRawFigureUrls,
+  attachFiguresToTranslatedSection,
 } from '../../src/utils/paperChunker.ts';
 import { isNonPhysicsAdministrativeTerm } from '../../src/utils/terminologyCloud.ts';
-import { validateStrictArxivId } from '../../src/utils/urlSafety.ts';
+import {
+  validateAllowedArxivAssetUrl,
+  validateStrictArxivId,
+} from '../../src/utils/urlSafety.ts';
 import type {
   GenerationMeta,
+  PaperFigureItem,
   PaperSectionChunk,
+  SelectableGeminiModel,
   TranslatedSection,
   TerminologyEntry,
 } from '../../src/types/physics.ts';
-import { generateWithCascadeDetailed } from '../geminiClient.ts';
+import {
+  ACADEMIC_USER_AGENT,
+  generateStreamWithCascadeDetailed,
+  generateWithCascadeDetailed,
+  type CascadeGenerationResult,
+} from '../geminiClient.ts';
 import {
   type GroundingSource,
   searchArxivApi,
@@ -37,6 +55,7 @@ import {
   buildFullTranslationPrompt,
   buildChunkTranslationPrompt,
   buildPdfReconstructionPrompt,
+  buildPdfBatchContinuationPrompt,
 } from '../prompts.ts';
 
 function isGenericPlaceholderTitle(title?: string): boolean {
@@ -47,7 +66,263 @@ function isGenericPlaceholderTitle(title?: string): boolean {
   );
 }
 
+interface PreparedChunkTranslation {
+  chunk: PaperSectionChunk;
+  prompt: string;
+  sanitizedChunkText: string;
+  figuresByParaIndex: Map<number, PaperFigureItem[]>;
+}
+
+function prepareChunkTranslationWork(rawBody: unknown):
+  | { ok: true; value: PreparedChunkTranslation }
+  | { ok: false; status: number; error: string } {
+  const body = (rawBody || {}) as {
+    chunk?: PaperSectionChunk;
+    titleEn?: string;
+    titleZh?: string;
+    authors?: string;
+    materials?: Array<{
+      title: string;
+      readScope: string;
+      parsedScopeSummary?: string;
+      explicitMastered: string[];
+      unlearnedOrSkipped: string[];
+    }>;
+    knowledgeNodes?: Array<{
+      conceptNameZh: string;
+      conceptNameEn: string;
+      level: string;
+    }>;
+    annotationDetailLevel?: number;
+    includeAbstract?: boolean;
+  };
+
+  const { chunk, titleEn = '', titleZh, authors, materials, knowledgeNodes, annotationDetailLevel, includeAbstract } =
+    body;
+
+  if (!chunk || !chunk.rawChunkText || !chunk.rawChunkText.trim()) {
+    return { ok: false, status: 400, error: '缺少待翻译的论文章节切片文本。' };
+  }
+
+  const detailLevel = normalizeAnnotationDetailLevel(annotationDetailLevel);
+  const k1Summary = (knowledgeNodes || [])
+    .filter((n) => n.level === 'K1')
+    .map((n) => `${n.conceptNameZh} (${n.conceptNameEn})`)
+    .join('；');
+  const k2Summary = (knowledgeNodes || [])
+    .filter((n) => n.level === 'K2')
+    .map((n) => `${n.conceptNameZh} (${n.conceptNameEn})`)
+    .join('；');
+  const k3k4Summary = (knowledgeNodes || [])
+    .filter((n) => n.level === 'K3' || n.level === 'K4')
+    .map((n) => `${n.conceptNameZh} (${n.conceptNameEn})`)
+    .join('；');
+  const materialsContext = (materials || [])
+    .map((m) => `《${m.title}》(录入范围: ${m.readScope}; ${m.parsedScopeSummary || ''})`)
+    .join('；');
+
+  const preparedFigs = prepareChunkParagraphsWithoutRawFigureUrls(chunk.rawChunkText);
+
+  const prompt = buildChunkTranslationPrompt({
+    chunk,
+    titleEn,
+    titleZh,
+    authors,
+    materialsContext,
+    k1Summary,
+    k2Summary,
+    k3k4Summary,
+    detailLevel,
+    includeAbstract,
+    hasFigures: preparedFigs.allFigures.length > 0,
+    sourceParagraphCount: preparedFigs.sourceParagraphCount,
+    numberedSourceText: preparedFigs.numberedSourceText,
+  });
+
+  return {
+    ok: true,
+    value: {
+      chunk,
+      prompt,
+      sanitizedChunkText: preparedFigs.sanitizedText,
+      figuresByParaIndex: preparedFigs.figuresByParaIndex,
+    },
+  };
+}
+
+function finalizeChunkTranslationOutcome(
+  prepared: PreparedChunkTranslation,
+  aiRes: CascadeGenerationResult
+) {
+  const { chunk, sanitizedChunkText, figuresByParaIndex } = prepared;
+  let effectiveMeta = aiRes.meta;
+
+  if (aiRes.text) {
+    const parsedRes = cleanAndParseJson<{
+      titleZh?: string;
+      translatedAbstractZh?: string;
+      figureCaptionsZh?: Record<string, string>;
+      section?: TranslatedSection;
+      terminologyItems?: TerminologyEntry[];
+    }>(aiRes.text);
+
+    if (
+      parsedRes.ok &&
+      parsedRes.data.section &&
+      Array.isArray(parsedRes.data.section.paragraphs) &&
+      parsedRes.data.section.paragraphs.length > 0
+    ) {
+      let sec = normalizeTranslatedSection(parsedRes.data.section, chunk.chunkIndex);
+      sec = attachFiguresToTranslatedSection(
+        sec,
+        figuresByParaIndex,
+        parsedRes.data.figureCaptionsZh
+      );
+
+      const sourceDisplayEqs = [...sanitizedChunkText.matchAll(/\$\$([\s\S]+?)\$\$/g)]
+        .map((m) => m[1].trim())
+        .filter(Boolean);
+      const existingEqLatexSet = new Set(
+        sec.paragraphs.flatMap((p) => (p.equations || []).map((e) => e.latex.replace(/\s+/g, '')))
+      );
+      if (sourceDisplayEqs.length > 0 && sec.paragraphs.length > 0) {
+        const missingEqs = sourceDisplayEqs.filter(
+          (eq) => !existingEqLatexSet.has(eq.replace(/\s+/g, ''))
+        );
+        if (missingEqs.length > 0) {
+          const targetPara = sec.paragraphs[0];
+          const baseEqs = Array.isArray(targetPara.equations) ? [...targetPara.equations] : [];
+          missingEqs.forEach((latex, idx) => {
+            baseEqs.push({
+              number: `${chunk.sectionNumber || chunk.chunkIndex + 1}.${baseEqs.length + idx + 1}`,
+              latex,
+            });
+          });
+          targetPara.equations = baseEqs;
+        }
+      }
+
+      const cleanTerms = Array.isArray(parsedRes.data.terminologyItems)
+        ? parsedRes.data.terminologyItems.filter(
+            (t) =>
+              !isNonPhysicsAdministrativeTerm(
+                t.termZh,
+                t.termEn,
+                t.category,
+                t.definitionSummary
+              )
+          )
+        : [];
+
+      return {
+        chunkIndex: chunk.chunkIndex,
+        sectionNumber: sec.sectionNumber || chunk.sectionNumber,
+        sectionTitleEn: sec.titleEn || chunk.sectionTitleEn,
+        status: 'completed' as const,
+        titleZh: parsedRes.data.titleZh,
+        translatedAbstractZh: parsedRes.data.translatedAbstractZh,
+        section: {
+          ...sec,
+          chunkIndex: chunk.chunkIndex,
+          generationMeta: effectiveMeta,
+        },
+        terminologyItems: cleanTerms,
+        generationMeta: effectiveMeta,
+      };
+    }
+
+    effectiveMeta = buildDegradedMeta(
+      'PARSE_ERROR',
+      parsedRes.ok ? '模型返回的章节段落数组为空' : parsedRes.error,
+      true
+    );
+  }
+
+  const fallbackSection = buildFallbackSectionFromChunk(
+    chunk,
+    effectiveMeta.reason,
+    effectiveMeta
+  );
+
+  return {
+    chunkIndex: chunk.chunkIndex,
+    sectionNumber: chunk.sectionNumber,
+    sectionTitleEn: chunk.sectionTitleEn,
+    status: 'degraded' as const,
+    section: fallbackSection,
+    terminologyItems: [],
+    generationMeta: effectiveMeta,
+    errorMessage: effectiveMeta.reason,
+  };
+}
+
 export function registerPaperRoutes(app: express.Express): void {
+  // 1. SSRF-Safe Upstream Image Proxy for ar5iv / arxiv.org paper figures
+  app.get('/api/arxiv-asset', async (req, res) => {
+    try {
+      const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
+      let currentUrl = validateAllowedArxivAssetUrl(rawUrl);
+      if (!currentUrl) {
+        res.status(400).json({ error: '仅允许代理官方 arXiv / ar5iv 安全 HTTPS 图片资源。' });
+        return;
+      }
+
+      let upstreamResp: globalThis.Response | null = null;
+      for (let hops = 0; hops <= 2; hops++) {
+        upstreamResp = await fetch(currentUrl, {
+          headers: {
+            'User-Agent': ACADEMIC_USER_AGENT,
+            Accept: 'image/*,*/*;q=0.8',
+          },
+          redirect: 'manual',
+          signal: AbortSignal.timeout(12_000),
+        });
+        if (upstreamResp.status >= 300 && upstreamResp.status < 400) {
+          const location = upstreamResp.headers.get('location');
+          if (!location) break;
+          let resolvedNext = '';
+          try {
+            resolvedNext = new URL(location, currentUrl).toString();
+          } catch {
+            resolvedNext = '';
+          }
+          const validatedNext = validateAllowedArxivAssetUrl(resolvedNext);
+          if (!validatedNext) {
+            res.status(403).json({ error: '上游重定向至非受信域名，已拦截。' });
+            return;
+          }
+          currentUrl = validatedNext;
+          continue;
+        }
+        break;
+      }
+
+      if (!upstreamResp || !upstreamResp.ok) {
+        res.status(404).json({ error: '未能加载原论文插图资源。' });
+        return;
+      }
+
+      const contentType = (upstreamResp.headers.get('content-type') || '').toLowerCase();
+      if (!contentType.startsWith('image/')) {
+        res.status(415).json({ error: '目标资源不是有效图片类型。' });
+        return;
+      }
+
+      const arrayBuf = await upstreamResp.arrayBuffer();
+      if (arrayBuf.byteLength > 10 * 1024 * 1024) {
+        res.status(413).json({ error: '单张论文插图超出 10 MB 安全限制。' });
+        return;
+      }
+
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'");
+      res.send(Buffer.from(arrayBuf));
+    } catch {
+      res.status(502).json({ error: '代理拉取 ar5iv 论文插图超时或失败。' });
+    }
+  });
   // 2. Fetch Full arXiv Paper (Metadata + ar5iv HTML / LaTeX Sections) - supports both POST and GET
   const handleFetchArxivRequest = async (req: express.Request, res: express.Response) => {
     try {
@@ -370,184 +645,125 @@ export function registerPaperRoutes(app: express.Express): void {
     }
   });
 
-  // 5.5 Section-by-Section Chunked Paper Translation Endpoint
+  // 5.5 Section-by-Section Chunked Paper Translation Endpoint (Standard + SSE Streaming)
   app.post('/api/translate-chunk', async (req, res) => {
     try {
-      const {
-        chunk,
-        titleEn,
-        titleZh,
-        authors,
-        materials,
-        knowledgeNodes,
-        annotationDetailLevel,
-        includeAbstract,
-      } = req.body as {
-        chunk: PaperSectionChunk;
-        titleEn: string;
-        titleZh?: string;
-        authors?: string;
-        materials?: Array<{
-          title: string;
-          readScope: string;
-          parsedScopeSummary?: string;
-          explicitMastered: string[];
-          unlearnedOrSkipped: string[];
-        }>;
-        knowledgeNodes?: Array<{
-          conceptNameZh: string;
-          conceptNameEn: string;
-          level: string;
-        }>;
-        annotationDetailLevel?: number;
-        includeAbstract?: boolean;
-      };
-
-      if (!chunk || !chunk.rawChunkText || !chunk.rawChunkText.trim()) {
-        res.status(400).json({ error: '缺少待翻译的论文章节切片文本。' });
+      const prepared = prepareChunkTranslationWork(req.body);
+      if (!prepared.ok) {
+        res.status(prepared.status).json({ error: prepared.error });
         return;
       }
 
-      const detailLevel = normalizeAnnotationDetailLevel(annotationDetailLevel);
-      const k1Summary = (knowledgeNodes || [])
-        .filter((n) => n.level === 'K1')
-        .map((n) => `${n.conceptNameZh} (${n.conceptNameEn})`)
-        .join('；');
-      const k2Summary = (knowledgeNodes || [])
-        .filter((n) => n.level === 'K2')
-        .map((n) => `${n.conceptNameZh} (${n.conceptNameEn})`)
-        .join('；');
-      const k3k4Summary = (knowledgeNodes || [])
-        .filter((n) => n.level === 'K3' || n.level === 'K4')
-        .map((n) => `${n.conceptNameZh} (${n.conceptNameEn})`)
-        .join('；');
-      const materialsContext = (materials || [])
-        .map((m) => `《${m.title}》(录入范围: ${m.readScope}; ${m.parsedScopeSummary || ''})`)
-        .join('；');
-
-      const sourceParagraphs = chunk.rawChunkText
-        .split(/\n\s*\n/)
-        .map((p) => p.trim())
-        .filter(Boolean);
-      const numberedSourceText = sourceParagraphs
-        .map((p, idx) => `[Paragraph ${idx + 1}]\n${p}`)
-        .join('\n\n');
-
-      const prompt = buildChunkTranslationPrompt({
-        chunk,
-        titleEn,
-        titleZh,
-        authors,
-        materialsContext,
-        k1Summary,
-        k2Summary,
-        k3k4Summary,
-        detailLevel,
-        includeAbstract,
-        sourceParagraphCount: sourceParagraphs.length,
-        numberedSourceText,
+      const aiRes = await generateWithCascadeDetailed(prepared.value.prompt, {
+        jsonMode: true,
+        timeoutMs: 55_000,
       });
-
-      const aiRes = await generateWithCascadeDetailed(prompt, { jsonMode: true, timeoutMs: 55000 });
-      let effectiveMeta = aiRes.meta;
-
-      if (aiRes.text) {
-        const parsedRes = cleanAndParseJson<{
-          titleZh?: string;
-          translatedAbstractZh?: string;
-          section?: TranslatedSection;
-          terminologyItems?: TerminologyEntry[];
-        }>(aiRes.text);
-
-        if (
-          parsedRes.ok &&
-          parsedRes.data.section &&
-          Array.isArray(parsedRes.data.section.paragraphs) &&
-          parsedRes.data.section.paragraphs.length > 0
-        ) {
-          const sec = normalizeTranslatedSection(parsedRes.data.section, chunk.chunkIndex);
-          const sourceDisplayEqs = [...chunk.rawChunkText.matchAll(/\$\$([\s\S]+?)\$\$/g)]
-            .map((m) => m[1].trim())
-            .filter(Boolean);
-          const existingEqLatexSet = new Set(
-            sec.paragraphs.flatMap((p) => (p.equations || []).map((e) => e.latex.replace(/\s+/g, '')))
-          );
-          if (sourceDisplayEqs.length > 0 && sec.paragraphs.length > 0) {
-            const missingEqs = sourceDisplayEqs.filter(
-              (eq) => !existingEqLatexSet.has(eq.replace(/\s+/g, ''))
-            );
-            if (missingEqs.length > 0) {
-              const targetPara = sec.paragraphs[0];
-              const baseEqs = Array.isArray(targetPara.equations) ? [...targetPara.equations] : [];
-              missingEqs.forEach((latex, idx) => {
-                baseEqs.push({
-                  number: `${chunk.sectionNumber || chunk.chunkIndex + 1}.${baseEqs.length + idx + 1}`,
-                  latex,
-                });
-              });
-              targetPara.equations = baseEqs;
-            }
-          }
-
-          const cleanTerms = Array.isArray(parsedRes.data.terminologyItems)
-            ? parsedRes.data.terminologyItems.filter(
-                (t) =>
-                  !isNonPhysicsAdministrativeTerm(
-                    t.termZh,
-                    t.termEn,
-                    t.category,
-                    t.definitionSummary
-                  )
-              )
-            : [];
-
-          res.json({
-            chunkIndex: chunk.chunkIndex,
-            sectionNumber: sec.sectionNumber || chunk.sectionNumber,
-            sectionTitleEn: sec.titleEn || chunk.sectionTitleEn,
-            status: 'completed',
-            titleZh: parsedRes.data.titleZh,
-            translatedAbstractZh: parsedRes.data.translatedAbstractZh,
-            section: {
-              ...sec,
-              chunkIndex: chunk.chunkIndex,
-              generationMeta: effectiveMeta,
-            },
-            terminologyItems: cleanTerms,
-            generationMeta: effectiveMeta,
-          });
-          return;
-        }
-        effectiveMeta = buildDegradedMeta(
-          'PARSE_ERROR',
-          parsedRes.ok ? '模型返回的章节段落数组为空' : parsedRes.error,
-          true
-        );
-      }
-
-      const fallbackSection = buildFallbackSectionFromChunk(
-        chunk,
-        effectiveMeta.reason,
-        effectiveMeta
-      );
-
-      res.json({
-        chunkIndex: chunk.chunkIndex,
-        sectionNumber: chunk.sectionNumber,
-        sectionTitleEn: chunk.sectionTitleEn,
-        status: 'degraded',
-        section: fallbackSection,
-        terminologyItems: [],
-        generationMeta: effectiveMeta,
-        errorMessage: effectiveMeta.reason,
-      });
+      res.json(finalizeChunkTranslationOutcome(prepared.value, aiRes));
     } catch (error) {
       const msg = error instanceof Error ? error.message : '单节论文翻译失败';
       res.status(500).json({ error: msg });
     }
   });
 
-  // 7. Parse Uploaded PDF Paper File (Stage 2 PDF Import)
+  app.post('/api/translate-chunk-stream', async (req, res) => {
+    const prepared = prepareChunkTranslationWork(req.body);
+    if (!prepared.ok) {
+      res.status(prepared.status).json({ error: prepared.error });
+      return;
+    }
+
+    res.status(200);
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const writeSse = (event: string, payload: unknown) => {
+      if (res.writableEnded) return;
+      res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
+    };
+
+    const abortController = new AbortController();
+    let clientClosed = false;
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        clientClosed = true;
+        abortController.abort();
+      }
+    });
+
+    writeSse('status', {
+      chunkIndex: prepared.value.chunk.chunkIndex,
+      sectionNumber: prepared.value.chunk.sectionNumber,
+      sectionTitleEn: prepared.value.chunk.sectionTitleEn,
+      phase: 'connecting',
+    });
+
+    let lastEmitAt = 0;
+    let activeModel: SelectableGeminiModel | undefined;
+
+    try {
+      const aiRes = await generateStreamWithCascadeDetailed(prepared.value.prompt, {
+        jsonMode: true,
+        timeoutMs: 55_000,
+        signal: abortController.signal,
+        onDelta: (_delta, accumulatedText, modelUsed) => {
+          if (clientClosed) return;
+          activeModel = modelUsed;
+          const now = Date.now();
+          if (now - lastEmitAt < 65) return;
+          lastEmitAt = now;
+
+          const preview = extractStreamingChinesePreview(accumulatedText);
+          writeSse('delta', {
+            chunkIndex: prepared.value.chunk.chunkIndex,
+            modelUsed,
+            charsReceived: accumulatedText.length,
+            headingZh: preview.headingZh,
+            previewZh: preview.previewZh,
+            paragraphCount: preview.paragraphCount,
+          });
+        },
+      });
+
+      if (clientClosed) return;
+      const finalOutcome = finalizeChunkTranslationOutcome(prepared.value, aiRes);
+      if (activeModel && aiRes.text) {
+        const finalPreview = extractStreamingChinesePreview(aiRes.text);
+        if (finalPreview.previewZh) {
+          writeSse('delta', {
+            chunkIndex: prepared.value.chunk.chunkIndex,
+            modelUsed: activeModel,
+            charsReceived: aiRes.text.length,
+            headingZh: finalPreview.headingZh,
+            previewZh: finalPreview.previewZh,
+            paragraphCount: finalPreview.paragraphCount,
+          });
+        }
+      }
+      writeSse('result', finalOutcome);
+      res.end();
+    } catch (error) {
+      if (!clientClosed) {
+        const msg = error instanceof Error ? error.message : '流式翻译执行失败';
+        const failMeta = buildDegradedMeta('NETWORK_ERROR', msg, true);
+        writeSse('result', {
+          chunkIndex: prepared.value.chunk.chunkIndex,
+          sectionNumber: prepared.value.chunk.sectionNumber,
+          sectionTitleEn: prepared.value.chunk.sectionTitleEn,
+          status: 'degraded',
+          section: buildFallbackSectionFromChunk(prepared.value.chunk, msg, failMeta),
+          terminologyItems: [],
+          generationMeta: failMeta,
+          errorMessage: msg,
+        });
+        res.end();
+      }
+    }
+  });
+
+  // 7. Parse Uploaded PDF Paper File (Coordinate Two-Column Sorter, Image Extraction & Multi-Batch Reconstruction)
   app.post('/api/parse-pdf', async (req, res) => {
     try {
       const { fileName, pdfBase64 } = req.body as {
@@ -571,21 +787,117 @@ export function registerPaperRoutes(app: express.Express): void {
         res.status(400).json({ error: '上传文件缺少标准 PDF 文件头（%PDF-），请确认选择的是有效 PDF 论文。' });
         return;
       }
-      const uint8Array = new Uint8Array(buffer);
 
       let rawExtractedText = '';
       let pageCount = 1;
+      let isTwoColumnDetected = false;
+      let isScannedPdf = false;
+      const structuredPages: Array<{ pageNumber: number; text: string }> = [];
+      const figureMarkersByPage = new Map<number, string[]>();
 
       try {
-        const pdfData = await extractText(uint8Array, { mergePages: true });
-        rawExtractedText = normalizeExtractedPdfText((pdfData.text || '').trim());
-        pageCount = pdfData.totalPages || 1;
+        const itemsRes = await extractTextItems(new Uint8Array(buffer));
+        pageCount = Math.max(1, itemsRes.totalPages || itemsRes.items.length || 1);
+        for (let pIdx = 0; pIdx < itemsRes.items.length; pIdx++) {
+          const layout = reconstructPageTextFromItems(itemsRes.items[pIdx] || []);
+          if (layout.isTwoColumn) isTwoColumnDetected = true;
+          structuredPages.push({
+            pageNumber: pIdx + 1,
+            text: layout.text,
+          });
+        }
+        rawExtractedText = structuredPages
+          .map((p) => p.text)
+          .filter(Boolean)
+          .join('\n\n')
+          .trim();
       } catch {
-        const rawLatin = buffer.toString('latin1');
-        const textChunks = [...rawLatin.matchAll(/\(([^()]{3,200})\)/g)]
-          .map((m) => m[1].replace(/\\[nrt]/g, ' ').trim())
-          .filter((s) => /[A-Za-z]{3,}/.test(s));
-        rawExtractedText = normalizeExtractedPdfText(textChunks.join(' '));
+        // Fallback to flat text extraction if coordinate items fail
+      }
+
+      if (!rawExtractedText) {
+        try {
+          const pdfData = await extractText(new Uint8Array(buffer), { mergePages: false });
+          const pagesArr = Array.isArray(pdfData.text) ? pdfData.text : [String(pdfData.text || '')];
+          pageCount = pdfData.totalPages || pagesArr.length || 1;
+          pagesArr.forEach((pText, idx) => {
+            const norm = normalizeExtractedPdfText(pText || '');
+            structuredPages.push({ pageNumber: idx + 1, text: norm });
+          });
+          rawExtractedText = structuredPages
+            .map((p) => p.text)
+            .filter(Boolean)
+            .join('\n\n')
+            .trim();
+        } catch {
+          const rawLatin = buffer.toString('latin1');
+          const textChunks = [...rawLatin.matchAll(/\(([^()]{3,200})\)/g)]
+            .map((m) => m[1].replace(/\\[nrt]/g, ' ').trim())
+            .filter((s) => /[A-Za-z]{3,}/.test(s));
+          rawExtractedText = normalizeExtractedPdfText(textChunks.join(' '));
+          if (rawExtractedText) {
+            structuredPages.push({ pageNumber: 1, text: rawExtractedText });
+          }
+        }
+      }
+
+      // Inspect scanned vs born-digital & extract embedded physical figures (PNG, <= 12 figs, <= 3.5 MB total)
+      try {
+        const inspected = await inspectPages(new Uint8Array(buffer));
+        const totalCharsVisible = inspected.pages.reduce((s, p) => s + (p.textLength || 0), 0);
+        const totalImagesVisible = inspected.pages.reduce((s, p) => s + (p.imageCount || 0), 0);
+        isScannedPdf =
+          inspected.totalPages > 0 &&
+          totalCharsVisible / inspected.totalPages < 80 &&
+          totalImagesVisible > 0;
+
+        let extractedImgCount = 0;
+        let extractedBase64Bytes = 0;
+        const maxScanPages = Math.min(pageCount, 24);
+
+        for (let pageNum = 1; pageNum <= maxScanPages; pageNum++) {
+          if (extractedImgCount >= 12 || extractedBase64Bytes >= 3_500_000) break;
+          const pageMeta = inspected.pages[pageNum - 1];
+          if (!pageMeta || pageMeta.imageCount === 0) continue;
+
+          const imgs = await extractImages(new Uint8Array(buffer), pageNum, { format: 'png' });
+          const pageText =
+            structuredPages.find((p) => p.pageNumber === pageNum)?.text || '';
+          const captionMatches = [
+            ...pageText.matchAll(/(?:Figure|Fig\.?)\s*([0-9]+(?:\.[0-9]+)?[A-Za-z]?)[:.\s]+([^\n]{8,240})/gi),
+          ];
+
+          let pageFigCursor = 0;
+          for (const img of imgs) {
+            if (extractedImgCount >= 12 || extractedBase64Bytes >= 3_500_000) break;
+            if (img.width < 120 || img.height < 90) continue;
+            if (img.data.byteLength < 1200 || img.data.byteLength > 450_000) continue;
+
+            const b64 = Buffer.from(img.data).toString('base64');
+            if (extractedBase64Bytes + b64.length > 3_500_000) break;
+
+            const capInfo = captionMatches[pageFigCursor];
+            pageFigCursor += 1;
+            extractedImgCount += 1;
+            extractedBase64Bytes += b64.length;
+
+            const figNumber = capInfo ? capInfo[1] : `${pageNum}.${extractedImgCount}`;
+            const capText = capInfo
+              ? `Figure ${figNumber}: ${capInfo[2].trim()}`
+              : `PDF Figure (Page ${pageNum})`;
+            const marker = encodeFigureMarker({
+              figureNumber: figNumber,
+              sourceKind: 'pdf_extracted',
+              imageUrl: `data:image/png;base64,${b64}`,
+              captionEn: capText,
+            });
+            const existing = figureMarkersByPage.get(pageNum) || [];
+            existing.push(marker);
+            figureMarkersByPage.set(pageNum, existing);
+          }
+        }
+      } catch {
+        // Non-fatal: continue with text extraction even if image inspection is unsupported for a PDF
       }
 
       const safeFileName = (typeof fileName === 'string' ? fileName : 'Theoretical Physics Manuscript')
@@ -605,7 +917,7 @@ export function registerPaperRoutes(app: express.Express): void {
       let authors = '';
       let arxivIdOrDoi = arxivMatch ? `arXiv:${arxivMatch[1]}` : doiFromPdf ? `DOI:${doiFromPdf}` : '';
       let enrichedText = rawExtractedText;
-      let extractionMethod = 'unpdf_direct';
+      let extractionMethod = isTwoColumnDetected ? 'unpdf_column_sorted' : 'unpdf_direct';
 
       if (arxivMatch) {
         const arxivData = await fetchArxivFullTextById(arxivMatch[1]);
@@ -620,39 +932,129 @@ export function registerPaperRoutes(app: express.Express): void {
         }
       }
 
-      const aiRes = await generateWithCascadeDetailed(
-        buildPdfReconstructionPrompt(rawExtractedText, pageCount),
-        {
-          jsonMode: true,
-          pdfBase64: rawExtractedText.length < 200 ? cleanBase64 : undefined,
-        }
-      );
       let pdfWarning: string | undefined;
+      let lastAiMeta: GenerationMeta | undefined;
 
-      if (aiRes.text) {
-        const parsedRes = cleanAndParseJson<{
-          titleEn?: string;
-          authors?: string;
-          arxivIdOrDoi?: string;
-          reconstructedTextWithLatex?: string;
-        }>(aiRes.text);
-        if (parsedRes.ok) {
-          const parsed = parsedRes.data;
-          if (parsed.titleEn) titleEn = parsed.titleEn;
-          if (parsed.authors) authors = parsed.authors;
-          if (parsed.arxivIdOrDoi) arxivIdOrDoi = parsed.arxivIdOrDoi;
-          if (
-            parsed.reconstructedTextWithLatex &&
-            parsed.reconstructedTextWithLatex.length > 80 &&
-            (rawExtractedText.length < 3500 ||
-              parsed.reconstructedTextWithLatex.length >= rawExtractedText.length * 0.65)
-          ) {
-            enrichedText = parsed.reconstructedTextWithLatex;
-            extractionMethod = 'gemini_latex_reconstructed';
+      // Run multi-batch Gemini LaTeX reconstruction when full ar5iv source wasn't already loaded
+      if (extractionMethod !== 'unpdf_plus_ar5iv_latex') {
+        const pageBatches =
+          structuredPages.length > 0
+            ? groupPagesIntoBatches(structuredPages, 12_000, 6)
+            : [{ pageStart: 1, pageEnd: pageCount, text: rawExtractedText }];
+
+        const firstBatchText = pageBatches[0]?.text || rawExtractedText;
+        const firstAiRes = await generateWithCascadeDetailed(
+          buildPdfReconstructionPrompt(firstBatchText, pageCount),
+          {
+            jsonMode: true,
+            pdfBase64:
+              (isScannedPdf || rawExtractedText.length < 250) && buffer.length <= 15 * 1024 * 1024
+                ? cleanBase64
+                : undefined,
+            timeoutMs: 65_000,
+          }
+        );
+        lastAiMeta = firstAiRes.meta;
+
+        const batchOutputs: string[] = [];
+        if (firstAiRes.text) {
+          const parsedRes = cleanAndParseJson<{
+            titleEn?: string;
+            authors?: string;
+            arxivIdOrDoi?: string;
+            reconstructedTextWithLatex?: string;
+          }>(firstAiRes.text);
+          if (parsedRes.ok) {
+            const parsed = parsedRes.data;
+            if (parsed.titleEn) titleEn = parsed.titleEn;
+            if (parsed.authors) authors = parsed.authors;
+            if (parsed.arxivIdOrDoi) arxivIdOrDoi = parsed.arxivIdOrDoi;
+            if (
+              parsed.reconstructedTextWithLatex &&
+              parsed.reconstructedTextWithLatex.length > 80
+            ) {
+              const firstBatchFigs = collectMarkersForPageRange(
+                figureMarkersByPage,
+                pageBatches[0]?.pageStart ?? 1,
+                pageBatches[0]?.pageEnd ?? pageCount
+              );
+              batchOutputs.push(
+                [parsed.reconstructedTextWithLatex.trim(), ...firstBatchFigs].filter(Boolean).join('\n\n')
+              );
+            }
           }
         }
-      } else if (rawExtractedText.length >= 20) {
-        pdfWarning = `已完成本地 PDF 文本提取（${rawExtractedText.length} 字符），但 Gemini 公式还原增强失败（${aiRes.meta.reason || '服务不可用'}）。`;
+
+        // Process remaining batches in pairs of 2 so long multi-column PDFs do not truncate
+        if (batchOutputs.length > 0 && pageBatches.length > 1) {
+          const remainingBatches = pageBatches.slice(1);
+          for (let b = 0; b < remainingBatches.length; b += 2) {
+            const pair = remainingBatches.slice(b, b + 2);
+            const pairResults = await Promise.all(
+              pair.map(async (batch, offset) => {
+                const batchIdx = b + offset + 2;
+                const contRes = await generateWithCascadeDetailed(
+                  buildPdfBatchContinuationPrompt(
+                    batch.text,
+                    batchIdx,
+                    pageBatches.length,
+                    batch.pageStart,
+                    batch.pageEnd
+                  ),
+                  { jsonMode: true, timeoutMs: 55_000 }
+                );
+                const batchFigs = collectMarkersForPageRange(
+                  figureMarkersByPage,
+                  batch.pageStart,
+                  batch.pageEnd
+                );
+                if (contRes.text) {
+                  const parsedCont = cleanAndParseJson<{ reconstructedTextWithLatex?: string }>(
+                    contRes.text
+                  );
+                  if (
+                    parsedCont.ok &&
+                    parsedCont.data.reconstructedTextWithLatex &&
+                    parsedCont.data.reconstructedTextWithLatex.length > 40
+                  ) {
+                    return [parsedCont.data.reconstructedTextWithLatex.trim(), ...batchFigs]
+                      .filter(Boolean)
+                      .join('\n\n');
+                  }
+                }
+                return [batch.text, ...batchFigs].filter(Boolean).join('\n\n');
+              })
+            );
+            batchOutputs.push(...pairResults);
+          }
+        }
+
+        if (batchOutputs.length > 0) {
+          const joinedBatches = batchOutputs.join('\n\n').trim();
+          if (rawExtractedText.length < 3500 || joinedBatches.length >= rawExtractedText.length * 0.55) {
+            enrichedText = joinedBatches;
+            extractionMethod =
+              pageBatches.length > 1 ? 'gemini_multibatch_reconstructed' : 'gemini_latex_reconstructed';
+          }
+        } else if (rawExtractedText.length >= 20) {
+          const allPdfFigs = collectMarkersForPageRange(figureMarkersByPage, 1, pageCount);
+          if (allPdfFigs.length > 0) {
+            enrichedText = [
+              structuredPages
+                .map((p) => {
+                  const pFigs = figureMarkersByPage.get(p.pageNumber) || [];
+                  return [p.text, ...pFigs].filter(Boolean).join('\n\n');
+                })
+                .filter(Boolean)
+                .join('\n\n'),
+            ].join('\n\n');
+          }
+          pdfWarning = `已完成本地${
+            isTwoColumnDetected ? '双栏坐标重排' : ''
+          } PDF 文本提取（${rawExtractedText.length} 字符），但 Gemini 公式还原增强失败（${
+            firstAiRes.meta.reason || '服务不可用'
+          }）。`;
+        }
       }
 
       if (rawExtractedText && titleEn === cleanFileNameTitle) {
@@ -670,8 +1072,10 @@ export function registerPaperRoutes(app: express.Express): void {
 
       if (!enrichedText || enrichedText.trim().length < 20) {
         res.status(422).json({
-          error: `无法从 PDF「${fileName || '未知文件'}」中提取有效文本（扫描版或加密 PDF 需依赖 Gemini 识别，当前失败原因：${aiRes.meta.reason || '未能识别文本'}）。请重试或直接粘贴论文原文。`,
-          generationMeta: aiRes.meta,
+          error: `无法从 PDF「${fileName || '未知文件'}」中提取有效文本（扫描版或加密 PDF 需依赖 Gemini 识别，当前失败原因：${
+            lastAiMeta?.reason || '未能识别文本'
+          }）。请重试或直接粘贴论文原文。`,
+          generationMeta: lastAiMeta,
         });
         return;
       }
@@ -681,14 +1085,32 @@ export function registerPaperRoutes(app: express.Express): void {
         authors,
         arxivIdOrDoi,
         pageCount,
+        isTwoColumn: isTwoColumnDetected,
+        isScannedPdf,
+        extractedFiguresCount: [...figureMarkersByPage.values()].reduce((s, a) => s + a.length, 0),
         extractedText: enrichedText,
         extractionMethod,
         extractionWarning: pdfWarning,
-        generationMeta: aiRes.meta,
+        generationMeta: lastAiMeta,
       });
     } catch (error) {
       const msg = error instanceof Error ? error.message : '解析 PDF 论文失败';
       res.status(500).json({ error: msg });
     }
   });
+}
+
+function collectMarkersForPageRange(
+  markersByPage: Map<number, string[]>,
+  pageStart: number,
+  pageEnd: number
+): string[] {
+  const out: string[] = [];
+  for (let p = pageStart; p <= pageEnd; p++) {
+    const list = markersByPage.get(p);
+    if (list && list.length > 0) {
+      out.push(...list);
+    }
+  }
+  return out;
 }

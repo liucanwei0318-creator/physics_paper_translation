@@ -299,6 +299,14 @@ export function exportAcademicMarkdown(
         }
       }
 
+      const safeFigures = Array.isArray(para.figures) ? para.figures : [];
+      for (const fig of safeFigures) {
+        if (!fig || !fig.imageUrl) continue;
+        lines.push(`![图 ${fig.figureNumber}: ${fig.captionZh || fig.captionEn}](${fig.imageUrl})`);
+        lines.push(`*图 ${fig.figureNumber}：${fig.captionZh || fig.captionEn}*`);
+        lines.push('');
+      }
+
       if (para.ambiguityNote) {
         lines.push(`> **【原文歧义说明】**：${para.ambiguityNote}`);
         lines.push('');
