@@ -13,13 +13,11 @@ import {
   matchTextbookCatalog,
   TextbookCatalogChapter,
 } from '../utils/scopeParser';
-import { MixedAcademicText } from './LatexRenderer';
 import {
   Search,
   Plus,
   ArrowRight,
   RefreshCw,
-  ExternalLink,
   Sparkles,
   RotateCcw,
 } from 'lucide-react';
@@ -27,8 +25,9 @@ import { DiagnosticAlert } from './DiagnosticAlert';
 import { KnowledgeReportCard } from './knowledge/KnowledgeReportCard';
 import { AddedMaterialCard } from './knowledge/AddedMaterialCard';
 import { KnowledgeNodeMatrix } from './knowledge/KnowledgeNodeMatrix';
+import { InlineWebSearchPanel } from './knowledge/InlineWebSearchPanel';
+import { LiveScopePreviewBox } from './knowledge/LiveScopePreviewBox';
 import { apiFetch } from '../utils/quotaTracker';
-import { sanitizeExternalUrl } from '../utils/urlSafety';
 
 interface MaterialPreset {
   label: string;
@@ -616,111 +615,17 @@ export const KnowledgeStageView: React.FC<KnowledgeStageViewProps> = ({
             </div>
 
             {showInlineSearch && (
-              <div
-                data-testid="inline-web-search-panel"
-                className="p-3.5 bg-slate-50 border border-slate-200 rounded-md space-y-3"
-              >
-                <form onSubmit={handleWebSearch} className="space-y-2.5">
-                  <div className="flex items-center gap-1 p-1 bg-white border border-slate-200 rounded-md">
-                    {(
-                      [
-                        { id: 'textbook', label: '教材目录' },
-                        { id: 'paper', label: 'arXiv / DOI' },
-                        { id: 'concept', label: '物理概念' },
-                      ] as const
-                    ).map((tab) => (
-                      <button
-                        key={tab.id}
-                        type="button"
-                        onClick={() => setSearchMode(tab.id)}
-                        className={`flex-1 py-1 px-2 text-[11px] font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                          searchMode === tab.id
-                            ? 'bg-slate-900 text-white'
-                            : 'text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        {tab.label}
-                      </button>
-                    ))}
-                  </div>
-
-                  <div className="flex gap-2">
-                    <label htmlFor="live-web-search-input" className="sr-only">
-                      输入检索关键词
-                    </label>
-                    <input
-                      id="live-web-search-input"
-                      type="text"
-                      value={webQuery}
-                      onChange={(e) => setWebQuery(e.target.value)}
-                      placeholder="书名 / 作者 / arXiv号，如：Peskin QFT"
-                      className="flex-1 px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
-                    />
-                    <button
-                      type="submit"
-                      disabled={isSearchingWeb}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      {isSearchingWeb ? (
-                        <RefreshCw className="w-3 h-3 animate-spin" />
-                      ) : (
-                        <Search className="w-3 h-3" />
-                      )}
-                      <span>{isSearchingWeb ? '检索中...' : '检索'}</span>
-                    </button>
-                  </div>
-                </form>
-
-                {webSearchError && (
-                  <div className="p-2.5 bg-rose-50 border border-rose-200 rounded text-xs text-rose-700">
-                    {webSearchError}
-                  </div>
-                )}
-
-                {webSearchResult && (
-                  <div className="space-y-2 pt-1 border-t border-slate-200 text-xs">
-                    <div className="text-slate-700 leading-relaxed whitespace-pre-line">
-                      <MixedAcademicText text={webSearchResult.synthesis} />
-                    </div>
-                    {webSearchResult.sources.slice(0, 4).map((src, i) => {
-                      const safeHref = sanitizeExternalUrl(src.uri);
-                      return (
-                        <div
-                          key={i}
-                          className="p-2 bg-white border border-slate-200 rounded flex items-center justify-between gap-2"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <div className="font-medium text-slate-900 truncate">{src.title}</div>
-                            <div className="text-[11px] text-slate-500 font-mono-tabular truncate">
-                              [{src.sourceType}] {src.snippet || src.uri}
-                            </div>
-                          </div>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => handleUseSourceInForm(src)}
-                              className="px-2 py-1 bg-blue-50 hover:bg-blue-100 text-blue-700 text-[11px] font-medium rounded transition-colors whitespace-nowrap cursor-pointer"
-                            >
-                              填入表单
-                            </button>
-                            {safeHref && (
-                              <a
-                                href={safeHref}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                aria-label={`打开外部链接 ${src.title}`}
-                                className="text-slate-400 hover:text-slate-700"
-                              >
-                                <ExternalLink className="w-3.5 h-3.5" />
-                              </a>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
+              <InlineWebSearchPanel
+                searchMode={searchMode}
+                onChangeSearchMode={setSearchMode}
+                webQuery={webQuery}
+                onChangeWebQuery={setWebQuery}
+                isSearchingWeb={isSearchingWeb}
+                webSearchError={webSearchError}
+                webSearchResult={webSearchResult}
+                onSubmitSearch={handleWebSearch}
+                onUseSourceInForm={handleUseSourceInForm}
+              />
             )}
 
             <form onSubmit={handleAddMaterialSubmit} className="space-y-3.5">
@@ -808,131 +713,20 @@ export const KnowledgeStageView: React.FC<KnowledgeStageViewProps> = ({
 
               {/* REAL-TIME SCOPE RECOGNITION PREVIEW & INTERACTIVE CHAPTER SELECTOR */}
               {liveScopePreview && (
-                <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-md space-y-2.5 text-xs">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-semibold text-slate-900">
-                      实时学习范围识别预览
-                      {liveScopePreview.tocSourceDescription
-                        ? ` · ${liveScopePreview.tocSourceDescription}`
-                        : ' · 已解析阅读章节号'}
-                    </span>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setShowCustomTocEditor((prev) => !prev)}
-                        className="text-[11px] font-medium text-slate-600 hover:text-blue-700 underline cursor-pointer"
-                      >
-                        {showCustomTocEditor ? '收起自定义目录' : '手动粘贴/修改本书目录'}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="text-slate-700 leading-relaxed bg-white p-2.5 border border-slate-200/80 rounded">
-                    {liveScopePreview.parsedScopeSummary}
-                  </div>
-
-                  {showCustomTocEditor && (
-                    <div className="p-2.5 bg-white border border-blue-200 rounded space-y-1.5">
-                      <label htmlFor="custom-toc-textarea" className="block text-[11px] font-semibold text-slate-800">
-                        粘贴或编辑《{title.trim() || '当前书籍'}》真实章节目录（每行一章，系统将立即按此目录生成逐章 K1–K3 校准列表）：
-                      </label>
-                      <textarea
-                        id="custom-toc-textarea"
-                        rows={5}
-                        value={customTocText}
-                        onChange={(e) => {
-                          setCustomTocText(e.target.value);
-                          setPreviewChapterOverrides({});
-                        }}
-                        placeholder={`例如（每行一章）：\n第1章 希尔伯特空间与态矢\n第2章 量子力学基本公设与绘景\n第3章 对称性与守恒律（可用冒号附上核心概念，如：第3章 对称性：空间平移、宇称、时间反演）`}
-                        className="w-full px-2.5 py-1.5 text-xs font-mono-tabular bg-slate-50 border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-600"
-                      />
-                    </div>
-                  )}
-
-                  {liveScopePreview.chapterBreakdown.length > 0 ? (
-                    <div className="space-y-1.5">
-                      <div className="text-[11px] text-slate-500">
-                        《{title.trim() || liveScopePreview.matchedCatalog?.canonicalTitle}》真实章节逐章映射（共{' '}
-                        <strong className="font-mono-tabular text-slate-800">
-                          {liveScopePreview.chapterBreakdown.length}
-                        </strong>{' '}
-                        章，点击任意章节可切换：
-                        <span className="text-emerald-700 font-semibold"> ● 已读掌握 K1</span> /
-                        <span className="text-blue-700 font-semibold"> ▲ 接触半熟 K2</span> /
-                        <span className="text-amber-700 font-semibold"> ◆ 未读陌生 K3</span>）：
-                      </div>
-                      <div className="grid grid-cols-1 gap-1.5 max-h-60 overflow-y-auto pr-1">
-                        {liveScopePreview.chapterBreakdown.map((ch) => (
-                          <button
-                            key={ch.chapterNumber}
-                            type="button"
-                            onClick={() => handleTogglePreviewChapter(ch.chapterNumber, ch.status)}
-                            className={`text-left px-2.5 py-1.5 rounded border transition-colors flex items-center justify-between gap-2 cursor-pointer ${
-                              ch.status === 'mastered_k1'
-                                ? 'bg-emerald-50/70 border-emerald-300 text-emerald-950'
-                                : ch.status === 'partial_k2'
-                                ? 'bg-blue-50/70 border-blue-300 text-blue-950'
-                                : 'bg-white border-slate-200 text-slate-500 hover:bg-slate-100'
-                            }`}
-                          >
-                            <div className="min-w-0 flex-1">
-                              <div className="truncate">
-                                <span className="font-mono-tabular font-semibold mr-1.5">
-                                  第 {ch.chapterNumber} 章
-                                </span>
-                                <span className="font-medium">
-                                  <MixedAcademicText text={ch.chapterTitleZh} />
-                                </span>
-                              </div>
-                              {ch.coreConcepts.length > 0 && (
-                                <div className="text-[11px] text-slate-500 truncate mt-0.5">
-                                  包含：<MixedAcademicText text={ch.coreConcepts.join(' · ')} />
-                                </div>
-                              )}
-                            </div>
-                            <span
-                              className={`text-[11px] font-mono-tabular font-semibold shrink-0 whitespace-nowrap ${
-                                ch.status === 'mastered_k1'
-                                  ? 'text-emerald-700'
-                                  : ch.status === 'partial_k2'
-                                  ? 'text-blue-700'
-                                  : 'text-amber-700'
-                              }`}
-                            >
-                              {ch.status === 'mastered_k1'
-                                ? '● 已读 K1'
-                                : ch.status === 'partial_k2'
-                                ? '▲ 半熟 K2'
-                                : '◆ 未读 K3'}
-                            </span>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="p-2.5 bg-white border border-slate-200 rounded flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                      <div className="text-[11px] text-slate-600 leading-relaxed">
-                        《{title.trim() || '当前录入书目'}》不在本地预置目录中（系统绝不套用虚假的通用章节模板）。您可点击右侧按钮实时从互联网获取该书的真实章节目录，或手动粘贴本书目录。
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          onClick={handleFetchBookToc}
-                          disabled={isFetchingToc || !title.trim()}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-[11px] font-medium rounded transition-colors whitespace-nowrap cursor-pointer"
-                        >
-                          {isFetchingToc ? (
-                            <RefreshCw className="w-3 h-3 animate-spin" />
-                          ) : (
-                            <Search className="w-3 h-3" />
-                          )}
-                          <span>{isFetchingToc ? '正在获取目录...' : '联网获取本书真实目录'}</span>
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
+                <LiveScopePreviewBox
+                  title={title}
+                  liveScopePreview={liveScopePreview}
+                  showCustomTocEditor={showCustomTocEditor}
+                  onToggleCustomTocEditor={() => setShowCustomTocEditor((prev) => !prev)}
+                  customTocText={customTocText}
+                  onChangeCustomTocText={(nextText) => {
+                    setCustomTocText(nextText);
+                    setPreviewChapterOverrides({});
+                  }}
+                  onTogglePreviewChapter={handleTogglePreviewChapter}
+                  isFetchingToc={isFetchingToc}
+                  onFetchBookToc={handleFetchBookToc}
+                />
               )}
 
               <div>

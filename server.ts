@@ -14,6 +14,8 @@ import {
 import { registerSystemRoutes } from './server/routes/systemRoutes.ts';
 import { registerKnowledgeRoutes } from './server/routes/knowledgeRoutes.ts';
 import { registerPaperRoutes } from './server/routes/paperRoutes.ts';
+import { registerTranslationRoutes } from './server/routes/translationRoutes.ts';
+import { registerPdfRoutes } from './server/routes/pdfRoutes.ts';
 import { registerCompanionRoutes } from './server/routes/companionRoutes.ts';
 import { registerWorkspaceRoutes } from './server/routes/workspaceRoutes.ts';
 import { sharedStateStore } from './server/stateStore.ts';
@@ -112,6 +114,8 @@ async function startServer() {
   registerSystemRoutes(app);
   registerKnowledgeRoutes(app);
   registerPaperRoutes(app);
+  registerTranslationRoutes(app);
+  registerPdfRoutes(app);
   registerCompanionRoutes(app);
   registerWorkspaceRoutes(app);
 

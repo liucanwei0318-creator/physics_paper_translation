@@ -73,7 +73,8 @@ import { PreAnalysisStageView } from './components/PreAnalysisStageView';
 import { TranslationDocumentView } from './components/TranslationDocumentView';
 import { TerminologyAndVerificationView } from './components/TerminologyAndVerificationView';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { MixedAcademicText } from './components/LatexRenderer';
+import { WorkspaceHeader } from './components/layout/WorkspaceHeader';
+import { EmptyStageGateCard } from './components/layout/EmptyStageGateCard';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function lazyWithRetry<T extends React.ComponentType<any>>(
@@ -105,15 +106,6 @@ const QuotaAndModelModal = lazyWithRetry(() =>
 const AcademicExportModal = lazyWithRetry(() =>
   import('./components/AcademicExportModal').then((m) => ({ default: m.AcademicExportModal }))
 );
-import {
-  X,
-  ArrowRight,
-  BookOpen,
-  FileText,
-  History,
-  Activity,
-  KeyRound,
-} from 'lucide-react';
 
 export type { PersistedWorkspaceState };
 
@@ -780,176 +772,22 @@ export default function App() {
       onExportBackup={handleDownloadMarkdownFile}
     >
       <div className="min-h-screen flex flex-col bg-[#F8FAFC] text-slate-900 overflow-x-clip">
-        {/* Strict 3-Zone Top Navigation Bar Contract */}
-        <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-xs border-b border-slate-200 px-3 sm:px-6 py-2 sm:py-3">
-          <div className="max-w-[1380px] mx-auto flex flex-wrap lg:flex-nowrap items-center justify-between gap-2 lg:gap-6">
-            {/* Zone 1: Single text element wordmark */}
-            <a
-              href="#top"
-              onClick={(e) => {
-                e.preventDefault();
-                setActiveTab('knowledge');
-              }}
-              className="text-base sm:text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
-            >
-              PhysicaAnnotate
-            </a>
-
-            {/* Zone 2: 4 concise single-line text navigation links */}
-            <nav
-              aria-label="主工作流导航"
-              className="order-3 w-full pt-1.5 border-t border-slate-100 lg:order-none lg:w-auto lg:pt-0 lg:border-t-0 flex items-center justify-between sm:justify-start gap-2 sm:gap-5 text-xs sm:text-sm font-medium text-slate-600 overflow-x-auto"
-            >
-              <button
-                type="button"
-                onClick={() => setActiveTab('knowledge')}
-                className={`py-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  activeTab === 'knowledge'
-                    ? 'text-blue-600 font-semibold underline underline-offset-4 sm:underline-offset-8 decoration-2'
-                    : 'hover:text-slate-900'
-                }`}
-              >
-                <span className="xl:hidden">1. 知识建模</span>
-                <span className="hidden xl:inline">1. 知识背景建模</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveTab('pre_analysis')}
-                className={`py-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  activeTab === 'pre_analysis'
-                    ? 'text-blue-600 font-semibold underline underline-offset-4 sm:underline-offset-8 decoration-2'
-                    : 'hover:text-slate-900'
-                }`}
-              >
-                <span className="xl:hidden">2. 预分析</span>
-                <span className="hidden xl:inline">2. 论文预分析与缺口</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveTab('translation')}
-                className={`py-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  activeTab === 'translation'
-                    ? 'text-blue-600 font-semibold underline underline-offset-4 sm:underline-offset-8 decoration-2'
-                    : 'hover:text-slate-900'
-                }`}
-              >
-                <span className="xl:hidden">3. 批注文稿</span>
-                <span className="hidden xl:inline">3. 深度翻译与批注文稿</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveTab('verification')}
-                className={`py-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  activeTab === 'verification'
-                    ? 'text-blue-600 font-semibold underline underline-offset-4 sm:underline-offset-8 decoration-2'
-                    : 'hover:text-slate-900'
-                }`}
-              >
-                <span className="xl:hidden">4. 术语核验</span>
-                <span className="hidden xl:inline">4. 术语与文献核验</span>
-              </button>
-            </nav>
-
-            {/* Zone 3: Unified AI Model/Quota/Settings Center, History Archive & Primary Export Action */}
-            <div className="shrink-0 flex items-center gap-1.5 sm:gap-2">
-              <button
-                type="button"
-                data-testid="open-quota-model-modal"
-                onClick={() => setQuotaModalOpen(true)}
-                aria-label={`打开 AI 模型、配额与批注设置中心（当前模型 ${GEMINI_MODEL_PROFILES[preferredGeminiModel].shortName}，今日 RPD ${activeOfficialQuota.todayRequests}/${activeOfficialQuota.limits.rpd}，批注详略 Lv.${annotationDetailLevel}）`}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Activity className="w-3.5 h-3.5 text-blue-600" />
-                <span>{GEMINI_MODEL_PROFILES[preferredGeminiModel].shortName}</span>
-                <span className="hidden lg:inline font-mono-tabular text-[11px] text-slate-500">
-                  · {activeOfficialQuota.todayRequests}/{activeOfficialQuota.limits.rpd.toLocaleString()} RPD · Lv.{annotationDetailLevel}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setHistoryModalOpen(true)}
-                aria-label={`打开历史精读论文库（已归档 ${savedPapersArchive.length} 篇）`}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <History className="w-3.5 h-3.5 text-blue-600" />
-                <span className="hidden sm:inline">历史论文</span>
-                <span className="font-mono-tabular text-[11px] text-slate-600">
-                  ({savedPapersArchive.length})
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setExportModalOpen(true)}
-                className="px-2.5 sm:px-3.5 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <span className="sm:hidden">导出文稿</span>
-                <span className="hidden sm:inline">导出中文学术文稿</span>
-              </button>
-            </div>
-          </div>
-        </header>
-
-        {/* Upfront Missing-API-Key Onboarding Banner */}
-        {healthChecked && !hasEffectiveGeminiKey && !keyBannerDismissed && (
-          <div
-            role="region"
-            aria-label="Gemini API Key 配置引导"
-            data-testid="missing-key-onboarding-banner"
-            className="bg-amber-50/95 border-b border-amber-200 px-3 sm:px-6 py-2.5 text-xs text-amber-950"
-          >
-            <div className="max-w-[1380px] mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-              <div className="flex items-start sm:items-center gap-2 min-w-0">
-                <KeyRound className="w-4 h-4 text-amber-700 shrink-0 mt-0.5 sm:mt-0" />
-                <span className="leading-relaxed">
-                  当前服务端未配置公共 <code className="px-1 py-0.5 bg-amber-100 rounded font-mono text-[11px]">GEMINI_API_KEY</code>
-                  （教材目录建模、arXiv 全文抓取与 CrossRef/OpenAlex 文献核验可直接免费使用；如需启用 AI 中文深度翻译、缺口诊断与伴读导师，请填入您个人的 Google AI Studio API Key）。
-                </span>
-              </div>
-              <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
-                <button
-                  type="button"
-                  onClick={() => setQuotaModalOpen(true)}
-                  className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white font-medium rounded transition-colors whitespace-nowrap cursor-pointer"
-                >
-                  立即配置 Gemini API Key
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setKeyBannerDismissed(true)}
-                  aria-label="关闭 API Key 引导提示"
-                  className="p-1 text-amber-700 hover:text-amber-950 cursor-pointer"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Dynamic Feedback Notification Bar */}
-        {toastBanner && (
-          <div
-            role="status"
-            className="bg-slate-900 text-white px-6 py-2.5 text-xs border-b border-slate-800"
-          >
-            <div className="max-w-[1380px] mx-auto flex items-center justify-between gap-4">
-              <span className="min-w-0">
-                <MixedAcademicText
-                  text={toastBanner}
-                  className="[&_code]:bg-slate-800 [&_code]:text-amber-200 [&_code]:px-1.5 [&_code]:py-0.5"
-                />
-              </span>
-              <button
-                type="button"
-                onClick={() => setToastBanner(null)}
-                aria-label="关闭通知"
-                className="text-slate-400 hover:text-white cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-        )}
+        <WorkspaceHeader
+          activeTab={activeTab}
+          onSelectTab={setActiveTab}
+          preferredGeminiModel={preferredGeminiModel}
+          todayRequests={activeOfficialQuota.todayRequests}
+          dailyRpdLimit={activeOfficialQuota.limits.rpd}
+          annotationDetailLevel={annotationDetailLevel}
+          savedPapersCount={savedPapersArchive.length}
+          onOpenQuotaModal={() => setQuotaModalOpen(true)}
+          onOpenHistoryModal={() => setHistoryModalOpen(true)}
+          onOpenExportModal={() => setExportModalOpen(true)}
+          showMissingKeyBanner={healthChecked && !hasEffectiveGeminiKey && !keyBannerDismissed}
+          onDismissMissingKeyBanner={() => setKeyBannerDismissed(true)}
+          toastBanner={toastBanner}
+          onDismissToast={() => setToastBanner(null)}
+        />
 
         {/* Main Content Container */}
         <main className="flex-1 max-w-[1380px] w-full mx-auto px-4 sm:px-6 py-6 sm:py-8">
@@ -1025,50 +863,12 @@ export default function App() {
             >
               <div className="space-y-6">
                 {!currentDocument ? (
-                  <section className="bg-white border border-slate-200 rounded-lg p-10 text-center max-w-2xl mx-auto space-y-5 my-8">
-                    <div className="w-10 h-10 rounded-full bg-slate-100 text-slate-700 flex items-center justify-center mx-auto">
-                      <FileText className="w-5 h-5" />
-                    </div>
-                    <div className="space-y-2">
-                      <div className="text-xs font-mono-tabular text-blue-600 font-semibold">
-                        工作流门控：未经预分析确认，不直接开始全文翻译
-                      </div>
-                      <h2 className="text-xl font-bold text-slate-900">
-                        尚未生成中文深度翻译与精准批注文稿
-                      </h2>
-                      <p className="text-sm text-slate-600 leading-relaxed">
-                        根据您的工作流规范，请先在「1. 知识背景建模」中录入您读过的教材/论文，随后在「2. 论文预分析与缺口」中导入待译英文论文并点击确认预分析方案。
-                      </p>
-                    </div>
-                    <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
-                      <button
-                        type="button"
-                        onClick={() => setActiveTab('knowledge')}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-slate-100 hover:bg-slate-200 text-slate-900 rounded-md transition-colors cursor-pointer"
-                      >
-                        <BookOpen className="w-3.5 h-3.5" />
-                        <span>前往 1. 知识背景建模</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setActiveTab('pre_analysis')}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-blue-600 hover:bg-blue-700 text-white rounded-md transition-colors cursor-pointer"
-                      >
-                        <span>前往 2. 导入论文并执行预分析</span>
-                        <ArrowRight className="w-3.5 h-3.5" />
-                      </button>
-                      {savedPapersArchive.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => setHistoryModalOpen(true)}
-                          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-slate-900 hover:bg-slate-800 text-white rounded-md transition-colors cursor-pointer"
-                        >
-                          <History className="w-3.5 h-3.5" />
-                          <span>从历史论文库加载 ({savedPapersArchive.length})</span>
-                        </button>
-                      )}
-                    </div>
-                  </section>
+                  <EmptyStageGateCard
+                    variant="translation"
+                    savedPapersCount={savedPapersArchive.length}
+                    onSelectTab={setActiveTab}
+                    onOpenHistoryModal={() => setHistoryModalOpen(true)}
+                  />
                 ) : (
                   <TranslationDocumentView
                     document={currentDocument}
@@ -1115,29 +915,11 @@ export default function App() {
             >
               <div>
                 {!currentDocument ? (
-                  <section className="bg-white border border-slate-200 rounded-lg p-10 text-center max-w-2xl mx-auto space-y-5 my-8">
-                    <div className="space-y-2">
-                      <div className="text-xs font-mono-tabular text-slate-500">
-                        术语统一对照表与联网文献真实性核验
-                      </div>
-                      <h2 className="text-xl font-bold text-slate-900">
-                        完成论文翻译后即可查看术语统一表与文献核验清单
-                      </h2>
-                      <p className="text-sm text-slate-600 leading-relaxed">
-                        当您完成论文预分析确认并生成中文深度批注文稿后，此处将自动汇总全文「中文术语（English Term）」首次出现位置、K1–K4 动态反馈审计日志及 arXiv / CrossRef 文献核验状态。
-                      </p>
-                    </div>
-                    <div className="flex justify-center pt-2">
-                      <button
-                        type="button"
-                        onClick={() => setActiveTab('pre_analysis')}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-blue-600 hover:bg-blue-700 text-white rounded-md transition-colors cursor-pointer"
-                      >
-                        <span>前往导入待译论文</span>
-                        <ArrowRight className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </section>
+                  <EmptyStageGateCard
+                    variant="verification"
+                    savedPapersCount={savedPapersArchive.length}
+                    onSelectTab={setActiveTab}
+                  />
                 ) : (
                   <TerminologyAndVerificationView
                     document={currentDocument}

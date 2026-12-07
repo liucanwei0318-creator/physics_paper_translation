@@ -68,19 +68,22 @@ physics_paper_translation/
 │   ├── geminiClient.ts               # Gemini 普通/流式调度、智能级联容错与共享台账统计
 │   ├── prompts.ts                    # K1–K4 诊断、流式分节翻译与双栏 PDF 公式重建提示词
 │   ├── stateStore.ts                 # 可插拔共享状态层 (Upstash Redis REST 分布式 / 原子磁盘落盘)
-│   └── routes/                       # 分模块 API 路由 (system, knowledge, paper+SSE+asset, companion, workspace)
+│   └── routes/                       # 分模块 API 路由 (system, knowledge, paper, translation, pdf, companion, workspace)
 ├── src/
 │   ├── App.tsx                       # 主工作台状态编排与四阶段导航
 │   ├── components/
-│   │   ├── knowledge/                # 阶段一子视图：KnowledgeReportCard, AddedMaterialCard, KnowledgeNodeMatrix
+│   │   ├── history/                  # 历史归档子视图：WorkspaceCloudSyncPanel
+│   │   ├── knowledge/                # 阶段一子视图：KnowledgeReportCard, AddedMaterialCard, KnowledgeNodeMatrix, InlineWebSearchPanel, LiveScopePreviewBox
+│   │   ├── layout/                   # 布局框架子视图：WorkspaceHeader, EmptyStageGateCard
+│   │   ├── preanalysis/              # 阶段二子视图：TranslationProgressPanel
 │   │   ├── quota/                    # 设置中心子视图：OfficialQuotaMatrixSection, TokenUsageAuditSection
-│   │   ├── translation/              # 阶段三子视图：AnnotationCard, CompanionChatPanel, ManuscriptFigureCard
-│   │   └── *.tsx                     # 四阶段工作台、KaTeX 渲染与多格式导出/历史档案/云端同步弹窗
+│   │   ├── translation/              # 阶段三子视图：AnnotationCard, CompanionChatPanel, ManuscriptFigureCard, ManuscriptParagraphCard, SplitPaneResizer, TranslationToolbar
+│   │   └── *.tsx                     # 四阶段工作台、KaTeX 渲染与多格式导出/历史档案/模型设置弹窗
 │   ├── data/
 │   │   ├── geminiModelProfiles.ts    # Gemini 五档模型档案与官方 Free/Tier 1 配额表
 │   │   └── textbookCatalog.ts        # 经典物理教材标准目录库 (Landau, Peskin, Sakurai 等)
 │   ├── hooks/                        # useChunkedTranslation (含 SSE 实时消费), useModalEscape
 │   ├── types/                        # 前后端共享领域类型定义 (physics.ts)
-│   └── utils/                        # 双栏 PDF 坐标重排、SSE JSON 预览、工作区云端合并、LaTeX/导出工具
+│   └── utils/                        # 分节切分/规范化 (paperChunker, paperNormalizer), arXiv/插图标记 (arxivParser, figureMarkers), 双栏 PDF 重排与云端同步
 └── tests/                            # Node 原生单元测试套件 (node --test tests/*.test.ts)
 ```
