@@ -1,6 +1,13 @@
 # PhysicaAnnotate — 理论物理英文论文深度翻译与精准批注系统
 
+[![CI](https://github.com/liucanwei0318-creator/physics_paper_translation/actions/workflows/ci.yml/badge.svg)](https://github.com/liucanwei0318-creator/physics_paper_translation/actions/workflows/ci.yml)
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-AI%20Studio-2563eb)](https://physics-paper-translation.ai.studio/)
+[![Node.js](https://img.shields.io/badge/Node.js-%3E%3D22.18.0-339933)](package.json)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
+
 **PhysicaAnnotate** 是一套面向理论物理与数学物理科研人员的全栈学术精读工作台。系统围绕**个人知识背景建模（K1–K4 四级掌握度）**与**防截断分节增量翻译引擎**构建，将英文预印本或期刊论文转化为包含严密数学推导还原、五类精准批注、伴读导师问答及联网文献核验的中文深度批注文稿。
+
+在线体验地址：https://physics-paper-translation.ai.studio/
 
 ---
 
@@ -26,36 +33,54 @@
 
 ---
 
-## 运行环境要求与快速开始
+## 运行环境要求与配置
 
-- **Node.js**：`>= 22.18.0`（直接运行 TypeScript 后端与 `node --test`）
-- **环境变量**：复制 `.env.example` 为 `.env`（切勿提交真实密钥至版本库），或在启动后通过右上角模型设置面板填入个人 API Key：
-  ```bash
-  GEMINI_API_KEY="your_gemini_api_key"
-  PORT=3000
-  # 可选：若配置，则清理/重置服务端用量台账需携带 x-admin-token 请求头
-  ADMIN_API_TOKEN=""
-  ```
+- **Node.js**：`>= 22.18.0`（原生 TypeScript 服务端与 `node --test` 运行需要）
+- **环境变量**：复制 [`.env.example`](.env.example) 为 `.env`（切勿提交真实密钥至版本库）
+
+| 变量名 | 是否必填 | 说明 |
+| --- | --- | --- |
+| `GEMINI_API_KEY` | 可选 | 服务端公共 Google AI Studio API Key；不配时前端可在右上角设置面板填入个人 Key（BYOK） |
+| `PORT` | 可选 | HTTP 服务监听端口，默认 `3000` |
+| `ADMIN_API_TOKEN` | 可选 | 若设置，重置服务端公共用量台账需携带 `x-admin-token` 请求头 |
+| `UPSTASH_REDIS_REST_URL` | 可选 | Upstash Redis / Vercel KV REST 地址；配置后多实例或容器重启仍保留账号与云端论文 |
+| `UPSTASH_REDIS_REST_TOKEN` | 可选 | 与上方配套的 Upstash Redis / Vercel KV REST Token（未配置时自动降级为 `.data/` 原子落盘） |
+
+### 本地开发与验证命令
 
 ```bash
 # 1. 安装依赖
 npm install
 
-# 2. 本地热更新开发模式 (API + Vite HMR)
+# 2. 本地热更新开发模式 (Express API + Vite)
 npm run dev
 
-# 3. 运行单元测试套件
-npm test
+# 3. 一键全量校验 (TypeScript 检查 + 71 项单元测试 + Vite 生产构建)
+npm run check
 
-# 4. TypeScript 严格类型检查
-npm run lint
+# 4. 或分步执行
+npm run lint     # tsc --noEmit
+npm test         # node --test tests/*.test.ts
+npm run build    # vite build
 
-# 5. 构建生产环境分包产物
-npm run build
-
-# 6. 启动生产服务 (默认监听 3000 端口)
+# 5. 启动生产服务 (默认监听 3000 端口)
 npm start
 ```
+
+---
+
+## 后端 API 模块概览
+
+| 路由模块 | 核心职责 |
+| --- | --- |
+| [`server/routes/authRoutes.ts`](server/routes/authRoutes.ts) | 账号注册/登录/退出（`/api/auth/*`）与跨设备双向工作区同步（`/api/auth/workspace/sync`） |
+| [`server/routes/knowledgeRoutes.ts`](server/routes/knowledgeRoutes.ts) | 联网学术检索、教材真实目录提取、阶段一知识建模与 K1–K4 报告生成 |
+| [`server/routes/paperRoutes.ts`](server/routes/paperRoutes.ts) | arXiv / ar5iv 原文与插图抓取、`/api/arxiv-asset` SSRF 安全图片代理、论文预分析 |
+| [`server/routes/translationRoutes.ts`](server/routes/translationRoutes.ts) | 分节深度中文翻译、`/api/translate-chunk-stream` SSE 实时译文流 |
+| [`server/routes/pdfRoutes.ts`](server/routes/pdfRoutes.ts) | 坐标感知双栏 PDF 文本与插图提取、公式重建（`/api/parse-pdf`） |
+| [`server/routes/companionRoutes.ts`](server/routes/companionRoutes.ts) | 段落/句子上下文伴读问答、公式推导思维导图与 CrossRef/OpenAlex 文献核验 |
+| [`server/routes/workspaceRoutes.ts`](server/routes/workspaceRoutes.ts) | 基于同步口令的手动云端快照推送/拉取（`/api/workspace-sync/*`） |
+| [`server/routes/systemRoutes.ts`](server/routes/systemRoutes.ts) | 健康检查 `/api/health`、模型连通性探测 `/api/probe-models`、共享用量统计 |
 
 ---
 
@@ -88,6 +113,8 @@ physics_paper_translation/
 │   │   └── textbookCatalog.ts        # 经典物理教材标准目录库 (Landau, Peskin, Sakurai 等)
 │   ├── hooks/                        # useKnowledgeWorkspace, useCompanionReading, useCloudAccountSync, useChunkedTranslation, useModalEscape
 │   ├── types/                        # 前后端共享领域类型定义 (physics.ts)
-│   └── utils/                        # 浏览器客户端与配额 (apiClient, quotaTracker)、账号鉴权 (authClient)、分节切分/规范化、arXiv/插图标记与云端合并
-└── tests/                            # Node 原生单元测试套件 (node --test tests/*.test.ts)
+│   ├── utils/                        # 浏览器客户端与配额 (apiClient, quotaTracker)、账号鉴权 (authClient)、分节切分/规范化、arXiv/插图标记与云端合并
+├── tests/                            # Node 原生单元测试套件 (node --test tests/*.test.ts)
+├── CHANGELOG.md                      # 版本演进与整理记录
+└── LICENSE                           # Apache License 2.0
 ```

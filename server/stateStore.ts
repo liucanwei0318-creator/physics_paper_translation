@@ -122,24 +122,27 @@ export function createDiskAtomicStateStore(dataDir: string = DEFAULT_DATA_DIR): 
   const usersDir = path.join(dataDir, 'users');
   const sessionsDir = path.join(dataDir, 'sessions');
 
-  let cachedLedgerMtime = -1;
+  let cachedLedgerSig = '';
   let cachedLedger: GeminiUsageLogEntry[] = [];
-  let cachedCooldownMtime = -1;
+  let cachedCooldownSig = '';
   let cachedCooldowns: Record<string, number> = {};
   const rateLimitWindows = new Map<string, number[]>();
+
+  const fileSignature = (stat: fs.Stats): string =>
+    `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}:${stat.ino}`;
 
   const loadLedgerFresh = (): GeminiUsageLogEntry[] => {
     try {
       if (!fs.existsSync(ledgerFile)) {
-        cachedLedgerMtime = -1;
+        cachedLedgerSig = '';
         cachedLedger = [];
         return cachedLedger;
       }
-      const stat = fs.statSync(ledgerFile);
-      if (stat.mtimeMs !== cachedLedgerMtime) {
+      const nextSig = fileSignature(fs.statSync(ledgerFile));
+      if (nextSig !== cachedLedgerSig) {
         const parsed = readJsonIfExists<unknown>(ledgerFile);
         cachedLedger = Array.isArray(parsed) ? (parsed as GeminiUsageLogEntry[]) : [];
-        cachedLedgerMtime = stat.mtimeMs;
+        cachedLedgerSig = nextSig;
       }
       return cachedLedger;
     } catch {
@@ -150,15 +153,15 @@ export function createDiskAtomicStateStore(dataDir: string = DEFAULT_DATA_DIR): 
   const loadCooldownsFresh = (): Record<string, number> => {
     try {
       if (!fs.existsSync(cooldownsFile)) {
-        cachedCooldownMtime = -1;
+        cachedCooldownSig = '';
         cachedCooldowns = {};
         return cachedCooldowns;
       }
-      const stat = fs.statSync(cooldownsFile);
-      if (stat.mtimeMs !== cachedCooldownMtime) {
+      const nextSig = fileSignature(fs.statSync(cooldownsFile));
+      if (nextSig !== cachedCooldownSig) {
         const parsed = readJsonIfExists<Record<string, number>>(cooldownsFile);
         cachedCooldowns = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
-        cachedCooldownMtime = stat.mtimeMs;
+        cachedCooldownSig = nextSig;
       }
       return cachedCooldowns;
     } catch {
@@ -206,7 +209,7 @@ export function createDiskAtomicStateStore(dataDir: string = DEFAULT_DATA_DIR): 
       writeAtomicJson(cooldownsFile, map);
       try {
         if (fs.existsSync(cooldownsFile)) {
-          cachedCooldownMtime = fs.statSync(cooldownsFile).mtimeMs;
+          cachedCooldownSig = fileSignature(fs.statSync(cooldownsFile));
         }
       } catch {
         // Ignore stat error
@@ -221,7 +224,7 @@ export function createDiskAtomicStateStore(dataDir: string = DEFAULT_DATA_DIR): 
         writeAtomicJson(cooldownsFile, map);
         try {
           if (fs.existsSync(cooldownsFile)) {
-            cachedCooldownMtime = fs.statSync(cooldownsFile).mtimeMs;
+            cachedCooldownSig = fileSignature(fs.statSync(cooldownsFile));
           }
         } catch {
           // Ignore stat error
@@ -239,7 +242,7 @@ export function createDiskAtomicStateStore(dataDir: string = DEFAULT_DATA_DIR): 
       writeAtomicJson(ledgerFile, next);
       try {
         if (fs.existsSync(ledgerFile)) {
-          cachedLedgerMtime = fs.statSync(ledgerFile).mtimeMs;
+          cachedLedgerSig = fileSignature(fs.statSync(ledgerFile));
         }
       } catch {
         // Ignore stat error
@@ -251,7 +254,7 @@ export function createDiskAtomicStateStore(dataDir: string = DEFAULT_DATA_DIR): 
       writeAtomicJson(ledgerFile, []);
       try {
         if (fs.existsSync(ledgerFile)) {
-          cachedLedgerMtime = fs.statSync(ledgerFile).mtimeMs;
+          cachedLedgerSig = fileSignature(fs.statSync(ledgerFile));
         }
       } catch {
         // Ignore stat error
